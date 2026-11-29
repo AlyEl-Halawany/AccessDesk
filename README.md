@@ -2,9 +2,31 @@
 
 [![CI](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml)
 
-AccessDesk is a portfolio-scale Identity Governance and Administration (IGA) application. Employees request time-bound application access; managers and application owners approve it; SoD rules, JML events, access reviews, expiry processing, and audit search govern the resulting access.
+AccessDesk is an identity governance app built with .NET 10, SQL Server, and React.
+<br>Employees request time-bound access; managers and application owners review each request.
+<br>SoD controls, lifecycle events, access reviews, expiry, and audit search govern that access.
 
-It demonstrates IAM/IGA controls in a working .NET 10 and React stack. It does not claim regulatory compliance or production readiness.
+| Dashboard | Approval inbox |
+|---|---|
+| ![AccessDesk dashboard](docs/screenshots/dashboard-redesigned.png) | ![Manager approval inbox](docs/screenshots/approval-inbox-redesigned.png) |
+
+This is a portfolio-scale implementation and is not production-ready or compliance-certified.
+
+<details>
+<summary>View eight more application screens</summary>
+
+| Screen | Screenshot |
+|---|---|
+| Login | ![Login](docs/screenshots/login-redesigned.png) |
+| New request | ![New request](docs/screenshots/new-request-redesigned.png) |
+| Application-owner inbox | ![Application-owner inbox](docs/screenshots/approval-inbox-owner-redesigned.png) |
+| My access | ![My access](docs/screenshots/my-access-redesigned.png) |
+| Audit log | ![Audit log](docs/screenshots/audit-log-redesigned.png) |
+| Applications and SoD | ![Applications and SoD](docs/screenshots/applications-redesigned.png) |
+| JML console | ![JML console](docs/screenshots/jml-console-redesigned.png) |
+| Access reviews | ![Access reviews](docs/screenshots/access-reviews-redesigned.png) |
+
+</details>
 
 ## Contents
 
@@ -49,19 +71,6 @@ Role boundaries: **Employee** requests and views own access; **Manager** and **A
 ## Screenshots
 
 Captures of the running Development UI are stored in [`docs/screenshots/`](docs/screenshots/). They were generated with Playwright against SQL Server-backed data, not mocked fixtures. Screenshots cover Employee, Manager, AppOwner, and SecurityAdmin experiences.
-
-| Screen | Screenshot |
-|---|---|
-| Login | ![Login](docs/screenshots/login-redesigned.png) |
-| Dashboard | ![Dashboard](docs/screenshots/dashboard-redesigned.png) |
-| New request | ![New request](docs/screenshots/new-request-redesigned.png) |
-| Approval inbox | ![Approval inbox](docs/screenshots/approval-inbox-redesigned.png) |
-| Application-owner inbox | ![Application-owner inbox](docs/screenshots/approval-inbox-owner-redesigned.png) |
-| My access | ![My access](docs/screenshots/my-access-redesigned.png) |
-| Audit log | ![Audit log](docs/screenshots/audit-log-redesigned.png) |
-| Applications and SoD | ![Applications and SoD](docs/screenshots/applications-redesigned.png) |
-| JML console | ![JML console](docs/screenshots/jml-console-redesigned.png) |
-| Access reviews | ![Access reviews](docs/screenshots/access-reviews-redesigned.png) |
 
 Recreate them after the API (`http://localhost:5201`) and Vite app (`http://localhost:5173`) are running:
 
@@ -124,6 +133,8 @@ stateDiagram-v2
   Approved --> Expired: expiry worker
   PendingManager --> FlaggedForReview: nonblocking SoD conflict
   PendingOwner --> FlaggedForReview: nonblocking SoD conflict
+  FlaggedForReview --> PendingManager: SecurityAdmin clears conflict
+  FlaggedForReview --> Rejected: SecurityAdmin rejects conflict
 ```
 
 A blocking SoD rule rejects the submission. A nonblocking rule flags it for SecurityAdmin review. The sample rule pairs Payroll Admin and Financial Audit Admin access.
@@ -148,7 +159,7 @@ Prerequisites: .NET 10 SDK, Node.js LTS/npm, and SQL Server Express/LocalDB (or 
 
 ### Configure database and JWT
 
-The ignored Development settings file `src/AccessDesk.Api/appsettings.Development.json` uses `localhost\SQLEXPRESS`. Change `ConnectionStrings:DefaultConnection` there or set `ConnectionStrings__DefaultConnection`. Example:
+Copy `src/AccessDesk.Api/appsettings.Development.example.json` to `src/AccessDesk.Api/appsettings.Development.json` (the latter is git-ignored). Update `ConnectionStrings:DefaultConnection` for your SQL Server, or override it with `ConnectionStrings__DefaultConnection`. The template uses LocalDB:
 
 ```text
 Server=localhost\SQLEXPRESS;Database=AccessDeskDb;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True
@@ -160,6 +171,8 @@ Keep development settings and signing keys out of Git. Store a local signing key
 dotnet user-secrets init --project src/AccessDesk.Api
 dotnet user-secrets set "Jwt:Secret" "Replace-With-A-Local-Secret-At-Least-32-Chars" --project src/AccessDesk.Api
 ```
+
+The example keeps `Jwt:Secret` empty so the signing key must be set locally; user-secrets overrides Development JSON configuration.
 
 ### Run the API
 
@@ -192,7 +205,7 @@ docker compose up --build
 Remove-Item Env:MSSQL_SA_PASSWORD, Env:JWT_SECRET
 ```
 
-Compose exposes frontend `http://localhost:3000`, API `http://localhost:5000`, SQL Server on 1433, and MailHog UI on 8025.
+Compose exposes frontend `http://localhost:3000`, API `http://localhost:5000`, SQL Server on 1433, and MailHog UI on 8025. Compose configuration not yet verified.
 
 ### Development demo accounts
 
@@ -207,7 +220,7 @@ These accounts are seeded only in Development. Do not reuse their passwords else
 | Employee | `diana@accessdesk.dev` | `Employee@123!` |
 | Employee | `evan@accessdesk.dev` | `Employee@123!` |
 
-The login page can fill these accounts for local walkthroughs.
+The login page shows autofill buttons only when running Vite in development mode; production builds omit the buttons and demo credentials.
 
 ## Build and tests
 
