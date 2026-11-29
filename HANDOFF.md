@@ -18,7 +18,7 @@
 - **DONE** — SecurityAdmin SoD resolution is implemented as a domain transition, audited as `FlaggedForReview` to `PendingManager` or `Rejected`, and covered by unit tests.
 - **DONE** — README opens with a concise project pitch and dashboard/approval screenshots, collapses the other eight images, documents that Compose is unverified, and diagrams both SoD resolution paths.
 - **DONE** — `src/AccessDesk.Api/appsettings.Development.example.json` provides a safe local configuration template with no signing secret.
-- **PARTIAL** — GitHub CI workflow is configured for .NET 10 and Node 22, but the latest run/badge could not be checked on 2026-11-29: `gh` authentication is invalid and the GitHub API connection failed.
+- **DONE** — GitHub Actions run `46206568784` passed on 2026-11-29 (frontend build, .NET build, unit and integration tests). It reported that the `@v4` actions were being forced onto Node 24; `.github/workflows/ci.yml` now uses checkout v7, setup-dotnet v6, and setup-node v7. A new run is required to verify the updated workflow and confirm the warnings are gone.
 - **PARTIAL** — GitHub topics and repository description are not set; `gh auth status` reports an invalid token for `AlyEl-Halawany`.
 - **PARTIAL** — Git history has no detected private-key markers, AWS key IDs, or GitHub tokens; it does contain an old Compose commit with development-only SQL/JWT fallback values. Current Compose requires environment-provided values; history was not rewritten.
 - **PARTIAL** — Audit is append-only through ordinary application paths, but not tamper-evident against database administrators; no hash chain or external immutable retention exists.
@@ -52,6 +52,7 @@ Authenticate the GitHub CLI (`gh auth login -h github.com`), then verify the lat
 - `dotnet build AccessDesk.slnx --no-restore -m:1 --configuration Release`: success, 0 warnings/errors. Debug output was locked by a running API, so verification used Release.
 - `dotnet test AccessDesk.slnx --no-restore --no-build --configuration Release`: 24 unit tests and 9 integration tests passed; the opt-in SQL Server concurrency test was skipped because `ACCESSDESK_SQLSERVER_CONNECTION` was not set.
 - `npm run build`: success; checked the generated production JS and found none of the demo login email/password strings.
+- GitHub Actions run `46206568784`: both jobs passed. It emitted Node.js 20 deprecation annotations for checkout/setup-dotnet/setup-node v4; the workflow is now upgraded to Node 24 action runtimes, pending a confirming run.
 - README screenshot assets were renamed to cache-busting `*-redesigned.png` paths; all ten PNGs are the existing verified redesigned captures.
 - On 2026-11-28, .NET build/test commands could not complete in this environment: solution restore failed with 0 warnings and 0 errors. Prior recorded .NET verification passed on 2026-11-28; rerun when restore works.
 - Mobile Playwright check at 390px: login and employee pages had `scrollWidth=390`; role-aware mobile navigation opened.
