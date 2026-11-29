@@ -14,7 +14,11 @@
 - **DONE** — Playwright captured ten final desktop views across Employee, Manager, AppOwner, and SecurityAdmin. Mobile checks at 390px showed no horizontal page overflow on login, dashboard, request form/list, or access page; the menu opens correctly.
 - **DONE** — README, AGENTS, interview notes, development log, known issues, MIT license, and CI build badge are present/current.
 - **DONE** — README screenshot links now use unique `*-redesigned.png` paths to avoid GitHub displaying cached versions of the older UI; the Playwright capture script writes to those same paths.
-- **PARTIAL** — GitHub CI workflow is configured for .NET 10 and Node 22, but latest run status could not be checked because `gh` authentication is invalid.
+- **DONE** — Login demo autofill is gated by `import.meta.env.DEV`; production bundle inspection confirmed demo emails/passwords are absent.
+- **DONE** — SecurityAdmin SoD resolution is implemented as a domain transition, audited as `FlaggedForReview` to `PendingManager` or `Rejected`, and covered by unit tests.
+- **DONE** — README opens with a concise project pitch and dashboard/approval screenshots, collapses the other eight images, documents that Compose is unverified, and diagrams both SoD resolution paths.
+- **DONE** — `src/AccessDesk.Api/appsettings.Development.example.json` provides a safe local configuration template with no signing secret.
+- **PARTIAL** — GitHub CI workflow is configured for .NET 10 and Node 22, but the latest run/badge could not be checked on 2026-11-29: `gh` authentication is invalid and the GitHub API connection failed.
 - **PARTIAL** — GitHub topics and repository description are not set; `gh auth status` reports an invalid token for `AlyEl-Halawany`.
 - **PARTIAL** — Git history has no detected private-key markers, AWS key IDs, or GitHub tokens; it does contain an old Compose commit with development-only SQL/JWT fallback values. Current Compose requires environment-provided values; history was not rewritten.
 - **PARTIAL** — Audit is append-only through ordinary application paths, but not tamper-evident against database administrators; no hash chain or external immutable retention exists.
@@ -30,6 +34,7 @@ Authenticate the GitHub CLI (`gh auth login -h github.com`), then verify the lat
 
 - MailHog is not running locally; review campaign email delivery logs `SocketException (10061)` at `localhost:1025`. Campaign persistence succeeds.
 - Docker is unavailable, so the full Compose environment is not verified.
+- README says "Compose configuration not yet verified." Do not present Docker Compose as tested until it has been run successfully.
 - The current GitHub CLI token is invalid; remote Actions status and repo metadata remain unverified/unmodified.
 - `e04df7a` contains public development-only Compose fallback credentials. They are removed from the current Compose configuration, which now requires `MSSQL_SA_PASSWORD` and `JWT_SECRET`; no production credential was identified and history was not rewritten.
 - Access JWTs are stateless and remain usable until their short expiry even after refresh-token revocation or leaver processing.
@@ -44,6 +49,9 @@ Authenticate the GitHub CLI (`gh auth login -h github.com`), then verify the lat
 - `dotnet list AccessDesk.slnx package --vulnerable --include-transitive`: no vulnerable packages reported.
 - `npm run build`: success; Vite chunk-size advisory noted above.
 - `npm run capture:screenshots`: captured login, dashboard, new request, manager and owner inboxes, my access, audit log, applications/SoD, JML console, and access reviews against the local running app and SQL Server.
+- `dotnet build AccessDesk.slnx --no-restore -m:1 --configuration Release`: success, 0 warnings/errors. Debug output was locked by a running API, so verification used Release.
+- `dotnet test AccessDesk.slnx --no-restore --no-build --configuration Release`: 24 unit tests and 9 integration tests passed; the opt-in SQL Server concurrency test was skipped because `ACCESSDESK_SQLSERVER_CONNECTION` was not set.
+- `npm run build`: success; checked the generated production JS and found none of the demo login email/password strings.
 - README screenshot assets were renamed to cache-busting `*-redesigned.png` paths; all ten PNGs are the existing verified redesigned captures.
 - On 2026-11-28, .NET build/test commands could not complete in this environment: solution restore failed with 0 warnings and 0 errors. Prior recorded .NET verification passed on 2026-11-28; rerun when restore works.
 - Mobile Playwright check at 390px: login and employee pages had `scrollWidth=390`; role-aware mobile navigation opened.
