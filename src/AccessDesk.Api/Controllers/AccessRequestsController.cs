@@ -131,32 +131,34 @@ public class AccessRequestsController : ControllerBase
         var request = await requests.GetByIdWithDetailsAsync(id, ct);
         if (request is null) return NotFound();
 
-        if (request.Status != RequestStatus.FlaggedForReview)
+        var oldStatus = request.Status.ToString();
+        try
+        {
+            request.ResolveSodConflict(body.Allow, body.Note);
+        }
+        catch (InvalidOperationException)
+        {
             return BadRequest(new { message = "Only requests flagged for SoD review can be resolved here." });
+        }
 
         if (body.Allow)
         {
-            request.Status = RequestStatus.PendingManager;
             await requests.SaveChangesAsync(ct);
 
             await auditLogs.AddAsync(AccessDesk.Domain.Entities.AuditLog.Create(
                 "AccessRequest.SodCleared", "AccessRequest", request.Id, CurrentUserId,
                 details: $"Cleared by SecurityAdmin. Note: {body.Note}",
-                oldValues: "FlaggedForReview", newValues: "PendingManager",
+                oldValues: oldStatus, newValues: request.Status.ToString(),
                 accessRequestId: request.Id), ct);
         }
         else
         {
-            request.Status = RequestStatus.Rejected;
-            request.RejectionReason = string.IsNullOrWhiteSpace(body.Note)
-                ? "Rejected by SecurityAdmin due to Separation of Duties conflict."
-                : body.Note;
             await requests.SaveChangesAsync(ct);
 
             await auditLogs.AddAsync(AccessDesk.Domain.Entities.AuditLog.Create(
                 "AccessRequest.SodRejected", "AccessRequest", request.Id, CurrentUserId,
                 details: $"Rejected by SecurityAdmin: {request.RejectionReason}",
-                oldValues: "FlaggedForReview", newValues: "Rejected",
+                oldValues: oldStatus, newValues: request.Status.ToString(),
                 accessRequestId: request.Id), ct);
 
             await notifications.AddAsync(new AccessDesk.Domain.Entities.Notification

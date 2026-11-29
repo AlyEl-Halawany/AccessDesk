@@ -131,4 +131,38 @@ public class AccessRequestStateMachineTests
 
         act.Should().Throw<InvalidOperationException>();
     }
+
+    [Fact]
+    public void ResolveSodConflict_WhenAllowed_ReturnsToPendingManager()
+    {
+        var request = CreatePendingRequest();
+        request.FlagForSodReview();
+
+        request.ResolveSodConflict(allow: true, note: "Reviewed by SecurityAdmin.");
+
+        request.Status.Should().Be(RequestStatus.PendingManager);
+        request.HasSodConflict.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ResolveSodConflict_WhenRejected_RecordsReason()
+    {
+        var request = CreatePendingRequest();
+        request.FlagForSodReview();
+
+        request.ResolveSodConflict(allow: false, note: "  Compensating controls are missing.  ");
+
+        request.Status.Should().Be(RequestStatus.Rejected);
+        request.RejectionReason.Should().Be("Compensating controls are missing.");
+    }
+
+    [Fact]
+    public void ResolveSodConflict_WhenNotFlagged_ThrowsInvalidOperationException()
+    {
+        var request = CreatePendingRequest();
+
+        var act = () => request.ResolveSodConflict(allow: true, note: null);
+
+        act.Should().Throw<InvalidOperationException>();
+    }
 }

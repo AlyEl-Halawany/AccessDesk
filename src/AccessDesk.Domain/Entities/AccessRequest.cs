@@ -144,4 +144,25 @@ public class AccessRequest : BaseEntity
         Status = RequestStatus.FlaggedForReview;
         Touch();
     }
+
+    /// <summary>SecurityAdmin clears or rejects a request flagged for SoD review.</summary>
+    public void ResolveSodConflict(bool allow, string? note)
+    {
+        if (Status != RequestStatus.FlaggedForReview)
+            throw new InvalidOperationException("Only requests flagged for SoD review can be resolved.");
+
+        if (allow)
+        {
+            Status = RequestStatus.PendingManager;
+        }
+        else
+        {
+            Status = RequestStatus.Rejected;
+            RejectionReason = string.IsNullOrWhiteSpace(note)
+                ? "Rejected by SecurityAdmin due to Separation of Duties conflict."
+                : note.Trim();
+        }
+
+        Touch();
+    }
 }
