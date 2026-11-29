@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { btnPrimary, fieldClass } from '../components/ui';
 
-const DEMO_ACCOUNTS = [
+const DEMO_ACCOUNTS = import.meta.env.DEV ? [
   { label: 'Employee (Charlie)', email: 'charlie@accessdesk.dev', pass: 'Employee@123!', role: 'Employee' },
   { label: 'Manager (Alice)', email: 'alice@accessdesk.dev', pass: 'Manager@123!', role: 'Manager' },
   { label: 'App Owner (Bob)', email: 'bob@accessdesk.dev', pass: 'Owner@123!', role: 'App owner' },
   { label: 'Security Admin', email: 'admin@accessdesk.dev', pass: 'Admin@123!', role: 'Admin' },
-];
+] : [];
 
 export const LoginPage: React.FC = () => {
   const { login } = useAuth();
@@ -97,25 +97,27 @@ export const LoginPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="mt-8 pt-6 border-t border-line">
-            <p className="text-xs font-medium text-muted mb-3">Development accounts</p>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.email}
-                  type="button"
-                  onClick={() => {
-                    setEmail(acc.email);
-                    setPassword(acc.pass);
-                  }}
-                  className="text-left px-3 py-2.5 rounded-md border border-line bg-surface hover:border-line-strong hover:bg-paper transition-colors"
-                >
-                  <span className="block text-[10px] tracking-wide uppercase text-muted">{acc.role}</span>
-                  <span className="block mt-0.5 text-xs font-medium text-ink">{acc.label}</span>
-                </button>
-              ))}
+          {import.meta.env.DEV && (
+            <div className="mt-8 pt-6 border-t border-line">
+              <p className="text-xs font-medium text-muted mb-3">Development accounts</p>
+              <div className="grid grid-cols-2 gap-2">
+                {DEMO_ACCOUNTS.map((acc) => (
+                  <button
+                    key={acc.email}
+                    type="button"
+                    onClick={() => {
+                      setEmail(acc.email);
+                      setPassword(acc.pass);
+                    }}
+                    className="text-left px-3 py-2.5 rounded-md border border-line bg-surface hover:border-line-strong hover:bg-paper transition-colors"
+                  >
+                    <span className="block text-[10px] tracking-wide uppercase text-muted">{acc.role}</span>
+                    <span className="block mt-0.5 text-xs font-medium text-ink">{acc.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>
