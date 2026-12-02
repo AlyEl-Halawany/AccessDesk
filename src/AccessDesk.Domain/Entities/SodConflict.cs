@@ -5,11 +5,7 @@ namespace AccessDesk.Domain.Entities;
 
 /// <summary>
 /// A conflict rule between two application/access-level combinations.
-/// When an employee tries to get access B while already having access A,
-/// the request is blocked or flagged, depending on configuration.
-///
-/// Example: Having "Payroll Admin" and "Financial Audit Admin" is a separation-of-duties violation
-/// because the same person should not be able to both run payroll and audit it.
+/// Supports soft deletion to preserve historical compliance evidence.
 /// </summary>
 public class SodConflict : BaseEntity
 {
@@ -30,4 +26,16 @@ public class SodConflict : BaseEntity
     public bool IsBlocking { get; set; } = false;
 
     public bool IsActive { get; set; } = true;
+    public bool IsDeleted { get; set; } = false;
+    public DateTime? DeletedAt { get; set; }
+    public int? DeletedById { get; set; }
+
+    public void SoftDelete(int actorId)
+    {
+        IsActive = false;
+        IsDeleted = true;
+        DeletedAt = DateTime.UtcNow;
+        DeletedById = actorId;
+        Touch();
+    }
 }

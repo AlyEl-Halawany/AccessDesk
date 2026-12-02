@@ -1,17 +1,16 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Api.Controllers;
 
 /// <summary>
-/// Read-only audit log search endpoint for SecurityAdmin.
-/// Intentionally has no Create, Update, or Delete endpoints to preserve
-/// append-only audit integrity.
+/// Read-only audit log search and hash-chain integrity verification endpoint.
 /// </summary>
 [ApiController]
 [Route("api/audit-logs")]
-[Authorize(Roles = "SecurityAdmin")]
+[Authorize(Roles = Roles.SecurityAdmin)]
 public class AuditLogsController : ControllerBase
 {
     private readonly IAuditLogRepository _auditLogs;
@@ -41,16 +40,21 @@ public class AuditLogsController : ControllerBase
 
         var dtos = items.Select(l => new AuditLogDto(
             l.Id,
+            l.SequenceNumber,
             l.ActorId,
             l.Actor?.FullName ?? "System",
             l.Action,
             l.EntityType,
             l.EntityId,
+            l.Outcome,
+            l.CorrelationId,
             l.OldValues,
             l.NewValues,
             l.Details,
             l.Timestamp,
-            l.AccessRequestId));
+            l.AccessRequestId,
+            l.PreviousHash,
+            l.RecordHash));
 
         return Ok(new
         {
@@ -60,17 +64,32 @@ public class AuditLogsController : ControllerBase
             pageSize
         });
     }
+
+    /// <summary>
+    /// Walks the SHA-256 audit hash chain and detects modified, deleted, or reordered records.
+    /// </summary>
+    [HttpGet("verify")]
+    public async Task<IActionResult> VerifyIntegrity(CancellationToken ct)
+    {
+        var report = await _auditLogs.VerifyIntegrityAsync(ct);
+        return Ok(report);
+    }
 }
 
 public record AuditLogDto(
     int Id,
+    long SequenceNumber,
     int? ActorId,
     string ActorName,
     string Action,
     string EntityType,
     int EntityId,
+    string Outcome,
+    string? CorrelationId,
     string? OldValues,
     string? NewValues,
     string? Details,
     DateTime Timestamp,
-    int? AccessRequestId);
+    int? AccessRequestId,
+    string PreviousHash,
+    string RecordHash);

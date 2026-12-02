@@ -1,8 +1,10 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
@@ -19,6 +21,8 @@ public class ReviewsController : ControllerBase
     private readonly IAccessReviewRepository _reviews;
     private readonly IAuditLogRepository _auditLogs;
     private readonly INotificationRepository _notifications;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ICorrelationContext _correlation;
     private readonly IEmailService _email;
 
     public ReviewsController(
@@ -26,21 +30,24 @@ public class ReviewsController : ControllerBase
         IAccessReviewRepository reviews,
         IAuditLogRepository auditLogs,
         INotificationRepository notifications,
+        IUnitOfWork unitOfWork,
+        ICorrelationContext correlation,
         IEmailService email)
     {
         _db = db;
         _reviews = reviews;
         _auditLogs = auditLogs;
         _notifications = notifications;
+        _unitOfWork = unitOfWork;
+        _correlation = correlation;
         _email = email;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>List all access review campaigns (SecurityAdmin).</summary>
     [HttpGet]
-    [Authorize(Roles = "SecurityAdmin")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
         var campaigns = await _db.AccessReviews
@@ -68,9 +75,8 @@ public class ReviewsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Get pending review items assigned to the current manager.</summary>
     [HttpGet("my-pending")]
-    [Authorize(Roles = "Manager,SecurityAdmin")]
+    [Authorize(Roles = $"{Roles.Manager},{Roles.SecurityAdmin}")]
     public async Task<IActionResult> GetMyPending(CancellationToken ct)
     {
         var items = await _reviews.GetPendingItemsForReviewerAsync(CurrentUserId, ct);
@@ -94,9 +100,9 @@ public class ReviewsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Start a new access review campaign for all currently active approved access (SecurityAdmin).</summary>
     [HttpPost]
-    [Authorize(Roles = "SecurityAdmin")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> StartCampaign([FromBody] StartReviewBody body, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.Name))
@@ -127,43 +133,47 @@ public class ReviewsController : ControllerBase
             });
         }
 
-        await _reviews.AddAsync(review, ct);
-        await _reviews.SaveChangesAsync(ct);
-
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "AccessReview.Started",
-            "AccessReview",
-            review.Id,
-            CurrentUserId,
-            details: $"Started campaign '{review.Name}' with {review.Items.Count} review items."), ct);
-        await _auditLogs.SaveChangesAsync(ct);
-
-        // Notify each distinct reviewer
         var reviewerIds = review.Items.Select(i => i.ReviewerId).Distinct().ToList();
         var reviewers = await _db.Users.Where(u => reviewerIds.Contains(u.Id)).ToListAsync(ct);
 
-        foreach (var reviewer in reviewers)
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _reviews.AddAsync(review, token);
+            await _unitOfWork.SaveChangesAsync(token);
+
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.AccessReviewStarted,
+                EntityTypes.AccessReview,
+                review.Id,
+                CurrentUserId,
+                correlationId: _correlation.CorrelationId,
+                details: $"Started campaign '{review.Name}' with {review.Items.Count} review items."), token);
+
+            foreach (var reviewer in reviewers)
+            {
+                int count = review.Items.Count(i => i.ReviewerId == reviewer.Id);
+                await _notifications.AddAsync(new Notification
+                {
+                    RecipientId = reviewer.Id,
+                    Type = NotificationType.ReviewRequired,
+                    Message = $"Access review '{review.Name}' requires your decision on {count} team access item(s) by {review.DueDate:yyyy-MM-dd}.",
+                    Link = "/reviews"
+                }, token);
+            }
+
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
+        foreach (var reviewer in reviewers.Where(r => !string.IsNullOrEmpty(r.Email)))
         {
             int count = review.Items.Count(i => i.ReviewerId == reviewer.Id);
-            await _notifications.AddAsync(new Notification
-            {
-                RecipientId = reviewer.Id,
-                Type = NotificationType.ReviewRequired,
-                Message = $"Access review '{review.Name}' requires your decision on {count} team access item(s) by {review.DueDate:yyyy-MM-dd}.",
-                Link = "/reviews"
-            }, ct);
-
-            if (!string.IsNullOrEmpty(reviewer.Email))
-            {
-                await _email.SendAsync(
-                    reviewer.Email,
-                    reviewer.FullName,
-                    $"Access Review Required: {review.Name}",
-                    $"<p>Hello {reviewer.FirstName},</p><p>You have {count} access item(s) to review in <strong>{review.Name}</strong> by {review.DueDate:yyyy-MM-dd}.</p>",
-                    ct);
-            }
+            await _email.SendAsync(
+                reviewer.Email!,
+                reviewer.FullName,
+                $"Access Review Required: {review.Name}",
+                $"<p>Hello {reviewer.FirstName},</p><p>You have {count} access item(s) to review in <strong>{review.Name}</strong> by {review.DueDate:yyyy-MM-dd}.</p>",
+                ct);
         }
-        await _notifications.SaveChangesAsync(ct);
 
         return CreatedAtAction(nameof(GetAll), new { id = review.Id }, new
         {
@@ -174,9 +184,9 @@ public class ReviewsController : ControllerBase
         });
     }
 
-    /// <summary>Manager confirms or revokes a team member's access item.</summary>
     [HttpPost("items/{itemId:int}/decide")]
-    [Authorize(Roles = "Manager,SecurityAdmin")]
+    [Authorize(Roles = $"{Roles.Manager},{Roles.SecurityAdmin}")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> DecideItem(int itemId, [FromBody] DecideReviewItemBody body, CancellationToken ct)
     {
         var item = await _db.AccessReviewItems
@@ -187,50 +197,51 @@ public class ReviewsController : ControllerBase
 
         if (item is null) return NotFound();
 
-        if (item.ReviewerId != CurrentUserId && !User.IsInRole("SecurityAdmin"))
+        if (item.ReviewerId != CurrentUserId && !User.IsInRole(Roles.SecurityAdmin))
             return Forbid();
 
         if (item.Decision is not null)
             return BadRequest(new { message = "This review item has already been decided." });
 
-        if (body.Confirm)
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            item.Confirm(body.Note);
-        }
-        else
-        {
-            item.Revoke(body.Note);
-            // Immediately revoke the underlying approved access
-            if (item.AccessRequest.Status == RequestStatus.Approved)
-                item.AccessRequest.Expire();
-
-            await _notifications.AddAsync(new Notification
+            if (body.Confirm)
             {
-                RecipientId = item.AccessRequest.RequesterId,
-                Type = NotificationType.AccessExpired,
-                Message = $"Your access to {item.AccessRequest.Application.Name} was revoked during access review '{item.AccessReview.Name}'.",
-                Link = "/my-access",
-                AccessRequestId = item.AccessRequestId
-            }, ct);
-        }
+                item.Confirm(body.Note);
+            }
+            else
+            {
+                item.Revoke(body.Note);
+                if (item.AccessRequest.Status == RequestStatus.Approved)
+                    item.AccessRequest.Expire();
 
-        // If all items in the campaign are now decided, mark campaign completed
-        var remaining = await _db.AccessReviewItems
-            .CountAsync(i => i.AccessReviewId == item.AccessReviewId && i.Id != itemId && i.Decision == null, ct);
+                await _notifications.AddAsync(new Notification
+                {
+                    RecipientId = item.AccessRequest.RequesterId,
+                    Type = NotificationType.AccessExpired,
+                    Message = $"Your access to {item.AccessRequest.Application.Name} was revoked during access review '{item.AccessReview.Name}'.",
+                    Link = "/my-access",
+                    AccessRequestId = item.AccessRequestId
+                }, token);
+            }
 
-        if (remaining == 0)
-            item.AccessReview.CompletedAt = DateTime.UtcNow;
+            var remaining = await _db.AccessReviewItems
+                .CountAsync(i => i.AccessReviewId == item.AccessReviewId && i.Id != itemId && i.Decision == null, token);
 
-        await _db.SaveChangesAsync(ct);
+            if (remaining == 0)
+                item.AccessReview.CompletedAt = DateTime.UtcNow;
 
-        await _auditLogs.AddAsync(AuditLog.Create(
-            body.Confirm ? "AccessReviewItem.Confirmed" : "AccessReviewItem.Revoked",
-            "AccessReviewItem",
-            item.Id,
-            CurrentUserId,
-            details: $"Review '{item.AccessReview.Name}' for {item.AccessRequest.Requester.FullName} on {item.AccessRequest.Application.Name}. Note: {body.Note}",
-            accessRequestId: item.AccessRequestId), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+            await _auditLogs.AddAsync(AuditLog.Create(
+                body.Confirm ? AuditActions.AccessReviewItemConfirmed : AuditActions.AccessReviewItemRevoked,
+                EntityTypes.AccessReviewItem,
+                item.Id,
+                CurrentUserId,
+                correlationId: _correlation.CorrelationId,
+                details: $"Review '{item.AccessReview.Name}' for {item.AccessRequest.Requester.FullName} on {item.AccessRequest.Application.Name}. Note: {body.Note}",
+                accessRequestId: item.AccessRequestId), token);
+
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return Ok(new { message = body.Confirm ? "Access confirmed." : "Access revoked." });
     }
