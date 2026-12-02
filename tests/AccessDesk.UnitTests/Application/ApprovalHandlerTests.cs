@@ -2,6 +2,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using AccessDesk.Application.AccessRequests.Commands;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
@@ -14,6 +16,16 @@ public class ApprovalHandlerTests
     private readonly Mock<IAccessRequestRepository> _requests = new();
     private readonly Mock<IAuditLogRepository> _auditLogs = new();
     private readonly Mock<INotificationRepository> _notifications = new();
+    private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<ICorrelationContext> _correlation = new();
+
+    public ApprovalHandlerTests()
+    {
+        _correlation.Setup(c => c.CorrelationId).Returns("test-corr-id");
+        _unitOfWork
+            .Setup(u => u.ExecuteInTransactionAsync(It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()))
+            .Returns<Func<CancellationToken, Task>, CancellationToken>((op, ct) => op(ct));
+    }
 
     private static AccessRequest BuildRequest(int requesterId = 10, int managerId = 20, int ownerId = 30) => new()
     {
@@ -33,11 +45,26 @@ public class ApprovalHandlerTests
         var req = BuildRequest(requesterId: 10, managerId: 20);
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
-        var handler = new ApproveRequestHandler(_requests.Object, _auditLogs.Object, _notifications.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
         var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 999, IsManager: true), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not the manager");
+    }
+
+    [Fact]
+    public async Task Approve_WhenRequesterTriesSelfApproval_ReturnsFailure()
+    {
+        var req = BuildRequest(requesterId: 10, managerId: 10, ownerId: 10);
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
+
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 10, IsManager: true), CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Self-approval");
     }
 
     [Fact]
@@ -46,13 +73,15 @@ public class ApprovalHandlerTests
         var req = BuildRequest(requesterId: 10, managerId: 20);
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
-        var handler = new ApproveRequestHandler(_requests.Object, _auditLogs.Object, _notifications.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
         var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20, IsManager: true), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.PendingOwner);
-        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == "AccessRequest.ApprovedByManager"), It.IsAny<CancellationToken>()), Times.Once);
+        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == AuditActions.RequestApprovedByManager), It.IsAny<CancellationToken>()), Times.Once);
         _notifications.Verify(n => n.AddAsync(It.Is<Notification>(x => x.RecipientId == 10), It.IsAny<CancellationToken>()), Times.Once);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -62,12 +91,13 @@ public class ApprovalHandlerTests
         req.ApproveByManager(20);
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
-        var handler = new RejectRequestHandler(_requests.Object, _auditLogs.Object, _notifications.Object, NullLogger<RejectRequestHandler>.Instance);
+        var handler = new RejectRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<RejectRequestHandler>.Instance);
         var result = await handler.Handle(new RejectRequestCommand(1, ApproverId: 30, Reason: "Access not needed", IsManager: false), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.Rejected);
-        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == "AccessRequest.Rejected"), It.IsAny<CancellationToken>()), Times.Once);
+        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == AuditActions.RequestRejected), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -76,7 +106,8 @@ public class ApprovalHandlerTests
         var req = BuildRequest(requesterId: 10);
         _requests.Setup(r => r.GetByIdAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
-        var handler = new CancelRequestHandler(_requests.Object, _auditLogs.Object, NullLogger<CancelRequestHandler>.Instance);
+        var handler = new CancelRequestHandler(
+            _requests.Object, _auditLogs.Object, _unitOfWork.Object, _correlation.Object, NullLogger<CancelRequestHandler>.Instance);
         var result = await handler.Handle(new CancelRequestCommand(1, RequesterId: 999), CancellationToken.None);
 
         result.Success.Should().BeFalse();

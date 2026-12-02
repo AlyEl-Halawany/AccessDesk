@@ -1,16 +1,17 @@
 using Microsoft.AspNetCore.Identity;
-using AccessDesk.Domain.Common;
-using AccessDesk.Domain.Enums;
+using AccessDesk.Domain.Events;
+using AccessDesk.Domain.Exceptions;
 
 namespace AccessDesk.Domain.Entities;
 
 /// <summary>
-/// Extends ASP.NET Core Identity's IdentityUser with our application-specific fields.
-/// We use Identity for password hashing and authentication plumbing,
-/// then add our own fields on top.
+/// Extends ASP.NET Core Identity's IdentityUser with organization hierarchy,
+/// lifecycle state, and token revocation version.
 /// </summary>
-public class ApplicationUser : IdentityUser<int>
+public class ApplicationUser : IdentityUser<int>, IHasDomainEvents
 {
+    private readonly List<IDomainEvent> _domainEvents = [];
+
     public string FirstName { get; set; } = string.Empty;
     public string LastName { get; set; } = string.Empty;
 
@@ -22,6 +23,12 @@ public class ApplicationUser : IdentityUser<int>
     public DateTime? DeactivatedAt { get; set; }
     public bool IsActive => DeactivatedAt is null;
 
+    /// <summary>
+    /// Monotonically incremented whenever existing stateless access JWTs must be
+    /// invalidated immediately (leaver event, privilege change, token reuse incident).
+    /// </summary>
+    public int TokenVersion { get; set; } = 1;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     // Navigation
@@ -30,4 +37,33 @@ public class ApplicationUser : IdentityUser<int>
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();
 
     public string FullName => $"{FirstName} {LastName}";
+
+    public IReadOnlyCollection<IDomainEvent> DomainEvents => _domainEvents.AsReadOnly();
+
+    public void ClearDomainEvents() => _domainEvents.Clear();
+
+    public void IncrementTokenVersion() => TokenVersion++;
+
+    public void AssignManager(int? newManagerId)
+    {
+        if (newManagerId == Id && Id > 0)
+            throw new DomainException("A user cannot be assigned as their own manager.");
+
+        ManagerId = newManagerId;
+    }
+
+    public void Deactivate(int processedByUserId, int revokedAccessCount, int revokedTokenCount)
+    {
+        if (!IsActive)
+            throw new InvalidStateTransitionException("User is already deactivated.");
+
+        DeactivatedAt = DateTime.UtcNow;
+        IncrementTokenVersion();
+        _domainEvents.Add(new LeaverProcessedEvent(
+            Id,
+            processedByUserId,
+            revokedAccessCount,
+            revokedTokenCount,
+            DateTime.UtcNow));
+    }
 }

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Infrastructure.Persistence;
 
@@ -26,9 +27,9 @@ public class DashboardController : ControllerBase
     public async Task<IActionResult> GetSummary(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        bool isAdmin = User.IsInRole("SecurityAdmin");
-        bool isManager = User.IsInRole("Manager");
-        bool isOwner = User.IsInRole("AppOwner");
+        bool isAdmin = User.IsInRole(Roles.SecurityAdmin);
+        bool isManager = User.IsInRole(Roles.Manager);
+        bool isOwner = User.IsInRole(Roles.AppOwner);
 
         // Pending approvals relevant to current user (or all for SecurityAdmin)
         int pendingApprovals = await _db.AccessRequests

@@ -12,13 +12,13 @@ public class ApplicationRepository : IApplicationRepository
     public ApplicationRepository(AccessDeskDbContext db) => _db = db;
 
     public async Task<Domain.Entities.Application?> GetByIdAsync(int id, CancellationToken ct = default)
-        => await _db.Applications.Include(a => a.Owner).FirstOrDefaultAsync(a => a.Id == id, ct);
+        => await _db.Applications.Include(a => a.Owner).FirstOrDefaultAsync(a => a.Id == id && !a.IsDeleted, ct);
 
     public async Task<IEnumerable<Domain.Entities.Application>> GetAllActiveAsync(CancellationToken ct = default)
-        => await _db.Applications.Where(a => a.IsActive).Include(a => a.Owner).OrderBy(a => a.Name).ToListAsync(ct);
+        => await _db.Applications.Where(a => a.IsActive && !a.IsDeleted).Include(a => a.Owner).OrderBy(a => a.Name).ToListAsync(ct);
 
     public async Task<IEnumerable<Domain.Entities.Application>> GetByOwnerIdAsync(int ownerId, CancellationToken ct = default)
-        => await _db.Applications.Where(a => a.OwnerId == ownerId && a.IsActive).ToListAsync(ct);
+        => await _db.Applications.Where(a => a.OwnerId == ownerId && a.IsActive && !a.IsDeleted).ToListAsync(ct);
 
     public async Task AddAsync(Domain.Entities.Application application, CancellationToken ct = default)
         => await _db.Applications.AddAsync(application, ct);
@@ -35,7 +35,7 @@ public class SodConflictRepository : ISodConflictRepository
 
     public async Task<IEnumerable<SodConflict>> GetActiveConflictsAsync(CancellationToken ct = default)
         => await _db.SodConflicts
-            .Where(s => s.IsActive)
+            .Where(s => s.IsActive && !s.IsDeleted)
             .Include(s => s.FirstApplication)
             .Include(s => s.SecondApplication)
             .ToListAsync(ct);
@@ -51,7 +51,7 @@ public class SodConflictRepository : ISodConflictRepository
 
         // Get all active SoD rules involving the requested application+level
         var relevantRules = await _db.SodConflicts
-            .Where(s => s.IsActive &&
+            .Where(s => s.IsActive && !s.IsDeleted &&
                        ((s.FirstApplicationId == applicationId && s.FirstLevel == level) ||
                         (s.SecondApplicationId == applicationId && s.SecondLevel == level)))
             .Include(s => s.FirstApplication)

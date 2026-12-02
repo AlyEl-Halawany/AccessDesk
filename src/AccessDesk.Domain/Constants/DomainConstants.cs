@@ -1,0 +1,58 @@
+namespace AccessDesk.Domain.Constants;
+
+public static class Roles
+{
+    public const string Employee = "Employee";
+    public const string Manager = "Manager";
+    public const string AppOwner = "AppOwner";
+    public const string SecurityAdmin = "SecurityAdmin";
+
+    public static readonly string[] All = [Employee, Manager, AppOwner, SecurityAdmin];
+}
+
+public static class AuditOutcomes
+{
+    public const string Success = "Success";
+    public const string Failure = "Failure";
+    public const string Blocked = "Blocked";
+}
+
+public static class EntityTypes
+{
+    public const string AccessRequest = "AccessRequest";
+    public const string Application = "Application";
+    public const string ApplicationUser = "ApplicationUser";
+    public const string AccessReview = "AccessReview";
+    public const string AccessReviewItem = "AccessReviewItem";
+    public const string SodConflict = "SodConflict";
+}
+
+public static class AuditActions
+{
+    public const string RequestSubmitted = "AccessRequest.Submitted";
+    public const string RequestBlockedBySoD = "AccessRequest.BlockedBySoD";
+    public const string RequestApprovedByManager = "AccessRequest.ApprovedByManager";
+    public const string RequestApprovedByOwner = "AccessRequest.ApprovedByOwner";
+    public const string RequestRejected = "AccessRequest.Rejected";
+    public const string RequestCancelled = "AccessRequest.Cancelled";
+    public const string RequestExpired = "AccessRequest.Expired";
+    public const string RequestSodCleared = "AccessRequest.SodCleared";
+    public const string RequestSodRejected = "AccessRequest.SodRejected";
+
+    public const string ApplicationCreated = "Application.Created";
+    public const string ApplicationUpdated = "Application.Updated";
+    public const string ApplicationDeleted = "Application.Deleted";
+
+    public const string SodConflictCreated = "SodConflict.Created";
+    public const string SodConflictDeleted = "SodConflict.Deleted";
+
+    public const string AccessReviewStarted = "AccessReview.Started";
+    public const string AccessReviewItemConfirmed = "AccessReviewItem.Confirmed";
+    public const string AccessReviewItemRevoked = "AccessReviewItem.Revoked";
+
+    public const string JmlJoiner = "JML.Joiner";
+    public const string JmlMover = "JML.Mover";
+    public const string JmlLeaver = "JML.Leaver";
+    public const string TokenReuseDetected = "Security.RefreshTokenReuseDetected";
+    public const string AccessTokenRevoked = "Security.AccessTokenRevoked";
+}

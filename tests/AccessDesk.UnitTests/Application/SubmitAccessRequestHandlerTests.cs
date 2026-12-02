@@ -1,9 +1,13 @@
 using FluentAssertions;
+using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using AccessDesk.Application.AccessRequests.Commands;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
+using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Interfaces;
 using AppEntity = AccessDesk.Domain.Entities.Application;
 
@@ -15,14 +19,26 @@ public class SubmitAccessRequestHandlerTests
     private readonly Mock<IApplicationRepository> _applications = new();
     private readonly Mock<ISodConflictRepository> _sodConflicts = new();
     private readonly Mock<IAuditLogRepository> _auditLogs = new();
-    private readonly Mock<INotificationRepository> _notifications = new();
+    private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<ICorrelationContext> _correlation = new();
+    private readonly Mock<IPublisher> _publisher = new();
+
+    public SubmitAccessRequestHandlerTests()
+    {
+        _correlation.Setup(c => c.CorrelationId).Returns("test-corr-id");
+        _unitOfWork
+            .Setup(u => u.ExecuteInTransactionAsync(It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()))
+            .Returns<Func<CancellationToken, Task>, CancellationToken>((op, ct) => op(ct));
+    }
 
     private SubmitAccessRequestHandler CreateHandler() => new(
         _requests.Object,
         _applications.Object,
         _sodConflicts.Object,
         _auditLogs.Object,
-        _notifications.Object,
+        _unitOfWork.Object,
+        _correlation.Object,
+        _publisher.Object,
         NullLogger<SubmitAccessRequestHandler>.Instance);
 
     [Fact]
@@ -60,7 +76,10 @@ public class SubmitAccessRequestHandlerTests
         result.Success.Should().BeFalse();
         result.HasSodConflict.Should().BeTrue();
         _requests.Verify(r => r.AddAsync(It.IsAny<AccessRequest>(), It.IsAny<CancellationToken>()), Times.Never);
-        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == "AccessRequest.BlockedBySoD"), It.IsAny<CancellationToken>()), Times.Once);
+        _auditLogs.Verify(a => a.AddAsync(
+            It.Is<AuditLog>(l => l.Action == AuditActions.RequestBlockedBySoD && l.Outcome == AuditOutcomes.Blocked),
+            It.IsAny<CancellationToken>()), Times.Once);
+        _publisher.Verify(p => p.Publish(It.IsAny<SodConflictDetectedEvent>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -87,6 +106,8 @@ public class SubmitAccessRequestHandlerTests
         saved.Should().NotBeNull();
         saved!.Status.Should().Be(RequestStatus.FlaggedForReview);
         saved.HasSodConflict.Should().BeTrue();
+        saved.DomainEvents.Should().Contain(e => e is RequestSubmittedEvent);
+        saved.DomainEvents.Should().Contain(e => e is SodConflictDetectedEvent);
     }
 
     [Theory]

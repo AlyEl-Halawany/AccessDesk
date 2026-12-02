@@ -1,11 +1,10 @@
 using AccessDesk.Domain.Common;
-using AccessDesk.Domain.Enums;
 
 namespace AccessDesk.Domain.Entities;
 
 /// <summary>
 /// Represents a company application that employees can request access to.
-/// Examples: Salesforce, GitHub, Jira, AWS Console.
+/// Supports soft deletion to preserve historical request and audit integrity.
 /// </summary>
 public class Application : BaseEntity
 {
@@ -17,9 +16,21 @@ public class Application : BaseEntity
     public ApplicationUser Owner { get; set; } = null!;
 
     public bool IsActive { get; set; } = true;
+    public bool IsDeleted { get; set; } = false;
+    public DateTime? DeletedAt { get; set; }
+    public int? DeletedById { get; set; }
 
     // Navigation
     public ICollection<AccessRequest> AccessRequests { get; set; } = new List<AccessRequest>();
     public ICollection<SodConflict> SodConflictsAsFirst { get; set; } = new List<SodConflict>();
     public ICollection<SodConflict> SodConflictsAsSecond { get; set; } = new List<SodConflict>();
+
+    public void SoftDelete(int actorId)
+    {
+        IsActive = false;
+        IsDeleted = true;
+        DeletedAt = DateTime.UtcNow;
+        DeletedById = actorId;
+        Touch();
+    }
 }

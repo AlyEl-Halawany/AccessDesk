@@ -2,7 +2,10 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
@@ -11,36 +14,45 @@ using AccessDesk.Infrastructure.Persistence;
 namespace AccessDesk.Api.Controllers;
 
 /// <summary>
-/// Simulates HR Joiner / Mover / Leaver lifecycle events.
-/// In production, these endpoints would be triggered by an HRIS webhook (Workday, BambooHR).
+/// Simulates HR Joiner / Mover / Leaver lifecycle events inside transactional UnitOfWork
+/// boundaries, immediately revoking active JWTs and refresh tokens on Leaver events.
 /// </summary>
 [ApiController]
 [Route("api/jml")]
-[Authorize(Roles = "SecurityAdmin")]
+[Authorize(Roles = Roles.SecurityAdmin)]
 public class JmlController : ControllerBase
 {
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly AccessDeskDbContext _db;
     private readonly IAuditLogRepository _auditLogs;
     private readonly INotificationRepository _notifications;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ITokenRevocationStore _revocationStore;
+    private readonly ICorrelationContext _correlation;
 
     public JmlController(
         UserManager<ApplicationUser> userManager,
         AccessDeskDbContext db,
         IAuditLogRepository auditLogs,
-        INotificationRepository notifications)
+        INotificationRepository notifications,
+        IUnitOfWork unitOfWork,
+        ITokenRevocationStore revocationStore,
+        ICorrelationContext correlation)
     {
         _userManager = userManager;
         _db = db;
         _auditLogs = auditLogs;
         _notifications = notifications;
+        _unitOfWork = unitOfWork;
+        _revocationStore = revocationStore;
+        _correlation = correlation;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>Simulate a Joiner event: onboard a new employee with a manager and role.</summary>
     [HttpPost("joiner")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Joiner([FromBody] JoinerBody body, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.Email) || string.IsNullOrWhiteSpace(body.FirstName) || string.IsNullOrWhiteSpace(body.LastName))
@@ -50,38 +62,42 @@ public class JmlController : ControllerBase
         if (existing is not null)
             return BadRequest(new { message = "A user with this email already exists." });
 
+        if (!string.IsNullOrWhiteSpace(body.Role) && !Roles.All.Contains(body.Role))
+            return BadRequest(new { message = $"Unknown role '{body.Role}'." });
+
         var user = new ApplicationUser
         {
             UserName = body.Email.Trim(),
             Email = body.Email.Trim(),
             FirstName = body.FirstName.Trim(),
             LastName = body.LastName.Trim(),
-            ManagerId = body.ManagerId,
             EmailConfirmed = true
         };
+        user.AssignManager(body.ManagerId);
 
         var password = string.IsNullOrWhiteSpace(body.InitialPassword) ? "Welcome@123!" : body.InitialPassword;
         var result = await _userManager.CreateAsync(user, password);
         if (!result.Succeeded)
             return BadRequest(new { message = string.Join(", ", result.Errors.Select(e => e.Description)) });
 
-        await _userManager.AddToRoleAsync(user, "Employee");
-        if (!string.IsNullOrWhiteSpace(body.Role) && body.Role != "Employee")
+        await _userManager.AddToRoleAsync(user, Roles.Employee);
+        if (!string.IsNullOrWhiteSpace(body.Role) && body.Role != Roles.Employee)
             await _userManager.AddToRoleAsync(user, body.Role);
 
         await _auditLogs.AddAsync(AuditLog.Create(
-            "JML.Joiner",
-            "ApplicationUser",
+            AuditActions.JmlJoiner,
+            EntityTypes.ApplicationUser,
             user.Id,
             CurrentUserId,
+            correlationId: _correlation.CorrelationId,
             details: $"Onboarded {user.FullName} ({user.Email}) with ManagerId={body.ManagerId}"), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+        await _unitOfWork.SaveChangesAsync(ct);
 
         return Ok(new { userId = user.Id, user.Email, user.FullName, message = "Joiner onboarded." });
     }
 
-    /// <summary>Simulate a Mover event: change manager and trigger a review of all existing access.</summary>
     [HttpPost("mover")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Mover([FromBody] MoverBody body, CancellationToken ct)
     {
         var user = await _userManager.FindByIdAsync(body.UserId.ToString());
@@ -93,72 +109,84 @@ public class JmlController : ControllerBase
             return BadRequest(new { message = "New manager not found or inactive." });
 
         var oldManagerId = user.ManagerId;
-        user.ManagerId = body.NewManagerId;
-        await _userManager.UpdateAsync(user);
-
-        // Trigger a targeted access review for the mover's existing approved access
-        var activeRequests = await _db.AccessRequests
-            .Where(r => r.RequesterId == user.Id && r.Status == RequestStatus.Approved)
-            .ToListAsync(ct);
+        user.AssignManager(body.NewManagerId);
 
         int reviewId = 0;
-        if (activeRequests.Count > 0)
-        {
-            var review = new AccessReview
-            {
-                Name = $"Mover Review: {user.FullName} ({DateTime.UtcNow:yyyy-MM-dd})",
-                InitiatedById = CurrentUserId,
-                StartDate = DateTime.UtcNow,
-                DueDate = DateTime.UtcNow.AddDays(7)
-            };
+        int itemsFlagged = 0;
 
-            foreach (var req in activeRequests)
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (!updateResult.Succeeded)
+                throw new InvalidOperationException("Failed to update user manager.");
+
+            var activeRequests = await _db.AccessRequests
+                .Where(r => r.RequesterId == user.Id && r.Status == RequestStatus.Approved)
+                .ToListAsync(token);
+
+            itemsFlagged = activeRequests.Count;
+            if (activeRequests.Count > 0)
             {
-                review.Items.Add(new AccessReviewItem
+                var review = new AccessReview
                 {
-                    AccessRequestId = req.Id,
-                    ReviewerId = newManager.Id
-                });
+                    Name = $"Mover Review: {user.FullName} ({DateTime.UtcNow:yyyy-MM-dd})",
+                    InitiatedById = CurrentUserId,
+                    StartDate = DateTime.UtcNow,
+                    DueDate = DateTime.UtcNow.AddDays(7)
+                };
+
+                foreach (var req in activeRequests)
+                {
+                    review.Items.Add(new AccessReviewItem
+                    {
+                        AccessRequestId = req.Id,
+                        ReviewerId = newManager.Id
+                    });
+                }
+
+                _db.AccessReviews.Add(review);
+                await _unitOfWork.SaveChangesAsync(token);
+                reviewId = review.Id;
+
+                await _notifications.AddAsync(new Notification
+                {
+                    RecipientId = newManager.Id,
+                    Type = NotificationType.ReviewRequired,
+                    Message = $"{user.FullName} transferred to your team. Please review their {activeRequests.Count} existing access grant(s).",
+                    Link = "/reviews"
+                }, token);
             }
 
-            _db.AccessReviews.Add(review);
-            await _db.SaveChangesAsync(ct);
-            reviewId = review.Id;
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.JmlMover,
+                EntityTypes.ApplicationUser,
+                user.Id,
+                CurrentUserId,
+                oldValues: $"ManagerId={oldManagerId}",
+                newValues: $"ManagerId={body.NewManagerId}",
+                correlationId: _correlation.CorrelationId,
+                details: $"Triggered mover review (ReviewId={reviewId}, Items={itemsFlagged})."), token);
 
-            await _notifications.AddAsync(new Notification
-            {
-                RecipientId = newManager.Id,
-                Type = NotificationType.ReviewRequired,
-                Message = $"{user.FullName} transferred to your team. Please review their {activeRequests.Count} existing access grant(s).",
-                Link = "/reviews"
-            }, ct);
-            await _notifications.SaveChangesAsync(ct);
-        }
-
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "JML.Mover",
-            "ApplicationUser",
-            user.Id,
-            CurrentUserId,
-            oldValues: $"ManagerId={oldManagerId}",
-            newValues: $"ManagerId={body.NewManagerId}",
-            details: $"Triggered mover review (ReviewId={reviewId}, Items={activeRequests.Count})."), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return Ok(new
         {
             userId = user.Id,
             newManagerId = body.NewManagerId,
             reviewId,
-            itemsFlagged = activeRequests.Count,
+            itemsFlagged,
             message = "Mover processed and access review triggered."
         });
     }
 
-    /// <summary>Simulate a Leaver event: deactivate user, revoke all active access and refresh tokens immediately.</summary>
     [HttpPost("leaver")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Leaver([FromBody] LeaverBody body, CancellationToken ct)
     {
+        if (body.UserId == CurrentUserId)
+            return BadRequest(new { message = "Administrators cannot offboard their own active account." });
+
         var user = await _userManager.FindByIdAsync(body.UserId.ToString());
         if (user is null)
             return NotFound(new { message = "User not found." });
@@ -166,62 +194,67 @@ public class JmlController : ControllerBase
         if (!user.IsActive)
             return BadRequest(new { message = "User is already deactivated." });
 
-        user.DeactivatedAt = DateTime.UtcNow;
-        await _userManager.UpdateAsync(user);
-
-        // Immediately expire all active approved access and cancel pending requests
-        var requests = await _db.AccessRequests
-            .Where(r => r.RequesterId == user.Id &&
-                        (r.Status == RequestStatus.Approved ||
-                         r.Status == RequestStatus.PendingManager ||
-                         r.Status == RequestStatus.PendingOwner ||
-                         r.Status == RequestStatus.FlaggedForReview))
-            .ToListAsync(ct);
-
         int revokedCount = 0;
-        foreach (var req in requests)
+        int revokedTokenCount = 0;
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            if (req.Status == RequestStatus.Approved)
+            var requests = await _db.AccessRequests
+                .Where(r => r.RequesterId == user.Id &&
+                            (r.Status == RequestStatus.Approved ||
+                             r.Status == RequestStatus.PendingManager ||
+                             r.Status == RequestStatus.PendingOwner ||
+                             r.Status == RequestStatus.FlaggedForReview))
+                .ToListAsync(token);
+
+            foreach (var req in requests)
             {
-                req.Expire();
-                revokedCount++;
+                if (req.Status == RequestStatus.Approved)
+                {
+                    req.Expire();
+                    revokedCount++;
+                }
+                else
+                {
+                    req.Cancel();
+                }
             }
-            else
-            {
-                req.Cancel();
-            }
-        }
 
-        // Revoke all active refresh tokens
-        var tokens = await _db.RefreshTokens
-            .Where(t => t.UserId == user.Id && t.RevokedAt == null)
-            .ToListAsync(ct);
+            var tokens = await _db.RefreshTokens
+                .Where(t => t.UserId == user.Id && t.RevokedAt == null)
+                .ToListAsync(token);
 
-        foreach (var token in tokens)
-            token.RevokedAt = DateTime.UtcNow;
+            foreach (var refreshToken in tokens)
+                refreshToken.RevokedAt = DateTime.UtcNow;
 
-        await _db.SaveChangesAsync(ct);
+            revokedTokenCount = tokens.Count;
+            user.Deactivate(CurrentUserId, revokedCount, revokedTokenCount);
 
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "JML.Leaver",
-            "ApplicationUser",
-            user.Id,
-            CurrentUserId,
-            oldValues: "IsActive=true",
-            newValues: "IsActive=false",
-            details: $"Offboarded {user.FullName}. Revoked {revokedCount} active access grant(s) and {tokens.Count} refresh token(s)."), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.JmlLeaver,
+                EntityTypes.ApplicationUser,
+                user.Id,
+                CurrentUserId,
+                oldValues: "IsActive=true",
+                newValues: $"IsActive=false,TokenVersion={user.TokenVersion}",
+                correlationId: _correlation.CorrelationId,
+                details: $"Offboarded {user.FullName}. Revoked {revokedCount} active access grant(s) and {revokedTokenCount} refresh token(s)."), token);
+
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
+        // Immediately invalidate active stateless JWTs in the revocation cache
+        _revocationStore.SetMinimumValidTokenVersion(user.Id, int.MaxValue);
 
         return Ok(new
         {
             userId = user.Id,
             revokedAccessCount = revokedCount,
-            revokedTokensCount = tokens.Count,
-            message = "Leaver processed; all access and tokens revoked immediately."
+            revokedTokensCount = revokedTokenCount,
+            message = "Leaver processed; all access, refresh tokens, and active JWTs revoked immediately."
         });
     }
 
-    /// <summary>List all users for SecurityAdmin JML management.</summary>
     [HttpGet("users")]
     public async Task<IActionResult> ListUsers(CancellationToken ct)
     {

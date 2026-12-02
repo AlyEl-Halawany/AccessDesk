@@ -1,35 +1,47 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
+using AccessDesk.Infrastructure.Persistence;
 
 namespace AccessDesk.Api.Controllers;
 
 [ApiController]
 [Route("api/sod-conflicts")]
-[Authorize(Roles = "SecurityAdmin")]
+[Authorize(Roles = Roles.SecurityAdmin)]
 public class SodConflictsController : ControllerBase
 {
     private readonly ISodConflictRepository _conflicts;
     private readonly IApplicationRepository _applications;
     private readonly IAuditLogRepository _auditLogs;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ICorrelationContext _correlation;
+    private readonly AccessDeskDbContext _db;
 
     public SodConflictsController(
         ISodConflictRepository conflicts,
         IApplicationRepository applications,
-        IAuditLogRepository auditLogs)
+        IAuditLogRepository auditLogs,
+        IUnitOfWork unitOfWork,
+        ICorrelationContext correlation,
+        AccessDeskDbContext db)
     {
         _conflicts = conflicts;
         _applications = applications;
         _auditLogs = auditLogs;
+        _unitOfWork = unitOfWork;
+        _correlation = correlation;
+        _db = db;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>List all active Separation of Duties conflict rules.</summary>
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
@@ -49,8 +61,8 @@ public class SodConflictsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Create a new Separation of Duties conflict rule.</summary>
     [HttpPost]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Create([FromBody] CreateSodConflictBody body, CancellationToken ct)
     {
         var app1 = await _applications.GetByIdAsync(body.FirstApplicationId, ct);
@@ -76,18 +88,48 @@ public class SodConflictsController : ControllerBase
             IsActive = true
         };
 
-        await _conflicts.AddAsync(rule, ct);
-        await _conflicts.SaveChangesAsync(ct);
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _conflicts.AddAsync(rule, token);
+            await _unitOfWork.SaveChangesAsync(token);
 
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "SodConflict.Created",
-            "SodConflict",
-            rule.Id,
-            CurrentUserId,
-            details: $"{app1.Name} ({rule.FirstLevel}) <-> {app2.Name} ({rule.SecondLevel}), Blocking={rule.IsBlocking}"), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.SodConflictCreated,
+                EntityTypes.SodConflict,
+                rule.Id,
+                CurrentUserId,
+                correlationId: _correlation.CorrelationId,
+                details: $"{app1.Name} ({rule.FirstLevel}) <-> {app2.Name} ({rule.SecondLevel}), Blocking={rule.IsBlocking}"), token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return CreatedAtAction(nameof(GetAll), new { id = rule.Id }, new { id = rule.Id });
+    }
+
+    [HttpDelete("{id:int}")]
+    [EnableRateLimiting("api-write")]
+    public async Task<IActionResult> SoftDelete(int id, CancellationToken ct)
+    {
+        var rule = await _db.SodConflicts.FindAsync([id], ct);
+        if (rule is null) return NotFound();
+
+        rule.SoftDelete(CurrentUserId);
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.SodConflictDeleted,
+                EntityTypes.SodConflict,
+                rule.Id,
+                CurrentUserId,
+                oldValues: "IsDeleted=false",
+                newValues: "IsDeleted=true",
+                correlationId: _correlation.CorrelationId,
+                details: $"Soft-deleted SoD conflict rule: {rule.Description}"), token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
+        return NoContent();
     }
 }
 

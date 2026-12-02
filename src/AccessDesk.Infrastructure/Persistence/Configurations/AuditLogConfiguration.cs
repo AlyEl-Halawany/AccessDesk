@@ -12,10 +12,13 @@ public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
 
         builder.Property(l => l.Action).HasMaxLength(200).IsRequired();
         builder.Property(l => l.EntityType).HasMaxLength(100).IsRequired();
+        builder.Property(l => l.Outcome).HasMaxLength(30).IsRequired();
+        builder.Property(l => l.CorrelationId).HasMaxLength(100);
         builder.Property(l => l.Details).HasMaxLength(4000);
-        // OldValues and NewValues are JSON strings, can be large
         builder.Property(l => l.OldValues).HasColumnType("nvarchar(max)");
         builder.Property(l => l.NewValues).HasColumnType("nvarchar(max)");
+        builder.Property(l => l.PreviousHash).HasMaxLength(64).IsRequired();
+        builder.Property(l => l.RecordHash).HasMaxLength(64).IsRequired();
 
         builder.HasOne(l => l.Actor)
             .WithMany()
@@ -27,8 +30,8 @@ public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
             .HasForeignKey(l => l.AccessRequestId)
             .OnDelete(DeleteBehavior.SetNull);
 
-        // Indexes for the common search patterns
         builder.HasIndex(l => l.Timestamp);
+        builder.HasIndex(l => l.SequenceNumber).IsUnique();
         builder.HasIndex(l => new { l.EntityType, l.EntityId });
         builder.HasIndex(l => l.ActorId);
     }

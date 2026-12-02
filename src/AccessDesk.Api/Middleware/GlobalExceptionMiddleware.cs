@@ -2,13 +2,15 @@ using System.Text.Json;
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Exceptions;
 
 namespace AccessDesk.Api.Middleware;
 
 /// <summary>
-/// Catches unhandled exceptions across all API endpoints so we never leak
-/// stack traces or internal details to the client.
-/// ValidationException from FluentValidation is turned into a clean 400 Bad Request.
+/// Translates FluentValidation, domain invariants, authorization failures,
+/// optimistic concurrency conflicts, and unexpected errors into RFC 7807 ProblemDetails
+/// without leaking stack traces.
 /// </summary>
 public class GlobalExceptionMiddleware
 {
@@ -21,7 +23,7 @@ public class GlobalExceptionMiddleware
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, ICorrelationContext correlation)
     {
         try
         {
@@ -42,40 +44,49 @@ public class GlobalExceptionMiddleware
                 Detail = "One or more request values did not pass validation.",
                 Instance = context.Request.Path
             };
+            problem.Extensions["correlationId"] = correlation.CorrelationId;
 
             context.Response.StatusCode = problem.Status.Value;
             context.Response.ContentType = "application/problem+json";
             await context.Response.WriteAsync(JsonSerializer.Serialize(problem));
         }
+        catch (DomainAuthorizationException ex)
+        {
+            await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status403Forbidden,
+                "Action forbidden by domain policy.", ex.Message);
+        }
+        catch (DomainException ex)
+        {
+            await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status400BadRequest,
+                "Domain rule violation.", ex.Message);
+        }
         catch (DbUpdateConcurrencyException)
         {
-            var problem = new ProblemDetails
-            {
-                Status = StatusCodes.Status409Conflict,
-                Title = "The record changed while you were working.",
-                Detail = "Reload the current state and retry the operation.",
-                Instance = context.Request.Path
-            };
-
-            context.Response.StatusCode = problem.Status.Value;
-            context.Response.ContentType = "application/problem+json";
-            await context.Response.WriteAsync(JsonSerializer.Serialize(problem));
+            await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status409Conflict,
+                "The record changed while you were working.", "Reload the current state and retry the operation.");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception on {Method} {Path}", context.Request.Method, context.Request.Path);
-
-            var problem = new ProblemDetails
-            {
-                Status = StatusCodes.Status500InternalServerError,
-                Title = "An unexpected error occurred.",
-                Detail = "The server could not complete the request.",
-                Instance = context.Request.Path
-            };
-
-            context.Response.StatusCode = problem.Status.Value;
-            context.Response.ContentType = "application/problem+json";
-            await context.Response.WriteAsync(JsonSerializer.Serialize(problem));
+            await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status500InternalServerError,
+                "An unexpected error occurred.", "The server could not complete the request.");
         }
+    }
+
+    private static async Task WriteProblemAsync(
+        HttpContext context, string correlationId, int status, string title, string detail)
+    {
+        var problem = new ProblemDetails
+        {
+            Status = status,
+            Title = title,
+            Detail = detail,
+            Instance = context.Request.Path
+        };
+        problem.Extensions["correlationId"] = correlationId;
+
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/problem+json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(problem));
     }
 }

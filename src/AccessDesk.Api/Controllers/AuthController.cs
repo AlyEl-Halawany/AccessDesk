@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Infrastructure.Services;
 
@@ -15,21 +16,26 @@ public class AuthController : ControllerBase
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly SignInManager<ApplicationUser> _signInManager;
     private readonly TokenService _tokenService;
+    private readonly ITokenRevocationStore _revocationStore;
+    private readonly IExternalIdentityProvider _externalIdp;
     private readonly ILogger<AuthController> _logger;
 
     public AuthController(
         UserManager<ApplicationUser> userManager,
         SignInManager<ApplicationUser> signInManager,
         TokenService tokenService,
+        ITokenRevocationStore revocationStore,
+        IExternalIdentityProvider externalIdp,
         ILogger<AuthController> logger)
     {
         _userManager = userManager;
         _signInManager = signInManager;
         _tokenService = tokenService;
+        _revocationStore = revocationStore;
+        _externalIdp = externalIdp;
         _logger = logger;
     }
 
-    /// <summary>Authenticate and receive a JWT access token and refresh token.</summary>
     [HttpPost("login")]
     [AllowAnonymous]
     [EnableRateLimiting("login")]
@@ -50,11 +56,13 @@ public class AuthController : ControllerBase
             return Unauthorized(new { message = "Invalid credentials." });
         }
 
+        _revocationStore.SetMinimumValidTokenVersion(user.Id, user.TokenVersion);
+
         var accessToken = await _tokenService.CreateAccessTokenAsync(user);
         var refreshToken = await _tokenService.CreateRefreshTokenAsync(user);
         var roles = await _userManager.GetRolesAsync(user);
 
-        _logger.LogInformation("User {Email} logged in", user.Email);
+        _logger.LogInformation("User {UserId} authenticated successfully", user.Id);
 
         return Ok(new LoginResponse(
             AccessToken: accessToken,
@@ -64,29 +72,43 @@ public class AuthController : ControllerBase
         ));
     }
 
-    /// <summary>Use a refresh token to get a new access token without logging in again.</summary>
     [HttpPost("refresh")]
     [AllowAnonymous]
-    public async Task<IActionResult> Refresh([FromBody] RefreshRequest request)
+    [EnableRateLimiting("auth-refresh")]
+    public async Task<IActionResult> Refresh([FromBody] RefreshRequest request, CancellationToken ct)
     {
-        var result = await _tokenService.RefreshAsync(request.RefreshToken);
+        var result = await _tokenService.RefreshAsync(request.RefreshToken, ct);
         if (result is null)
             return Unauthorized(new { message = "Invalid or expired refresh token." });
 
         return Ok(new { accessToken = result.Value.AccessToken, refreshToken = result.Value.NewRefreshToken });
     }
 
-    /// <summary>Revoke the current refresh token (logout).</summary>
     [HttpPost("logout")]
     [Authorize]
-    public async Task<IActionResult> Logout([FromBody] RefreshRequest request)
+    public async Task<IActionResult> Logout([FromBody] RefreshRequest request, CancellationToken ct)
     {
-        await _tokenService.RevokeRefreshTokenAsync(request.RefreshToken);
+        await _tokenService.RevokeRefreshTokenAsync(request.RefreshToken, ct);
         _logger.LogInformation("User {UserId} logged out", User.FindFirstValue(ClaimTypes.NameIdentifier));
         return Ok(new { message = "Logged out successfully." });
     }
 
-    /// <summary>Get the currently authenticated user's profile.</summary>
+    /// <summary>Immediately invalidates all active access JWTs for the current user.</summary>
+    [HttpPost("revoke-sessions")]
+    [Authorize]
+    public async Task<IActionResult> RevokeSessions()
+    {
+        var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user is null) return NotFound();
+
+        user.IncrementTokenVersion();
+        await _userManager.UpdateAsync(user);
+        _revocationStore.SetMinimumValidTokenVersion(user.Id, user.TokenVersion);
+
+        return Ok(new { message = "All active sessions invalidated." });
+    }
+
     [HttpGet("me")]
     [Authorize]
     public async Task<IActionResult> Me()
@@ -97,6 +119,17 @@ public class AuthController : ControllerBase
 
         var roles = await _userManager.GetRolesAsync(user);
         return Ok(new UserInfo(user.Id, user.FullName, user.Email!, roles.ToArray()));
+    }
+
+    [HttpGet("providers")]
+    [AllowAnonymous]
+    public IActionResult Providers()
+    {
+        return Ok(new
+        {
+            localEnabled = true,
+            externalProvider = _externalIdp.IsEnabled ? _externalIdp.ProviderName : null
+        });
     }
 }
 

@@ -7,7 +7,7 @@ public class ApplicationConfiguration : IEntityTypeConfiguration<Domain.Entities
 {
     public void Configure(EntityTypeBuilder<Domain.Entities.Application> builder)
     {
-        builder.ToTable("Applications"); // Explicit table name to avoid EF naming conflicts
+        builder.ToTable("Applications");
 
         builder.Property(a => a.Name).HasMaxLength(200).IsRequired();
         builder.Property(a => a.Description).HasMaxLength(1000);
