@@ -2,6 +2,13 @@ using AccessDesk.Domain.Entities;
 
 namespace AccessDesk.Domain.Interfaces;
 
+public record AuditIntegrityReport(
+    bool IsValid,
+    int TotalRecords,
+    int? BrokenAtAuditLogId,
+    long? BrokenAtSequenceNumber,
+    string? Reason);
+
 public interface IAuditLogRepository
 {
     /// <summary>Add a new audit log entry. This is the ONLY write operation allowed.</summary>
@@ -26,6 +33,8 @@ public interface IAuditLogRepository
         DateTime? from = null,
         DateTime? to = null,
         CancellationToken ct = default);
+
+    Task<AuditIntegrityReport> VerifyIntegrityAsync(CancellationToken ct = default);
 
     Task SaveChangesAsync(CancellationToken ct = default);
 }

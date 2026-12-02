@@ -1,17 +1,18 @@
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using AccessDesk.Domain.Entities;
-using AccessDesk.Domain.Enums;
+using AccessDesk.Domain.Events;
 
 namespace AccessDesk.Infrastructure.Persistence;
 
 /// <summary>
-/// The main EF Core database context. We inherit from IdentityDbContext so that
-/// ASP.NET Core Identity's tables (users, roles, claims, tokens) are managed here too.
-/// Using int as the key type to keep it simple and to avoid GUIDs in URLs.
+/// The main EF Core database context. Enforces append-only AuditLogs and
+/// seals hash-chained audit rows atomically before persisting.
 /// </summary>
 public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>
 {
+    private static readonly SemaphoreSlim AuditChainGate = new(1, 1);
+
     public AccessDeskDbContext(DbContextOptions<AccessDeskDbContext> options) : base(options) { }
 
     public DbSet<Domain.Entities.Application> Applications => Set<Domain.Entities.Application>();
@@ -26,13 +27,83 @@ public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, Applicatio
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         EnsureAuditLogsAppendOnly();
+        SealPendingAuditLogsSync();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         EnsureAuditLogsAppendOnly();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+        var pendingAudits = ChangeTracker.Entries<AuditLog>()
+            .Where(e => e.State == EntityState.Added)
+            .Select(e => e.Entity)
+            .ToList();
+
+        if (pendingAudits.Count == 0)
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+        await AuditChainGate.WaitAsync(cancellationToken);
+        try
+        {
+            var last = await AuditLogs
+                .AsNoTracking()
+                .OrderByDescending(a => a.SequenceNumber)
+                .ThenByDescending(a => a.Id)
+                .Select(a => new { a.SequenceNumber, a.RecordHash })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            long nextSeq = (last?.SequenceNumber ?? 0) + 1;
+            string prevHash = last?.RecordHash ?? AuditLog.GenesisHash;
+
+            foreach (var log in pendingAudits)
+            {
+                log.SealChain(nextSeq, prevHash);
+                nextSeq++;
+                prevHash = log.RecordHash;
+            }
+
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        finally
+        {
+            AuditChainGate.Release();
+        }
+    }
+
+    private void SealPendingAuditLogsSync()
+    {
+        var pendingAudits = ChangeTracker.Entries<AuditLog>()
+            .Where(e => e.State == EntityState.Added)
+            .Select(e => e.Entity)
+            .ToList();
+
+        if (pendingAudits.Count == 0) return;
+
+        AuditChainGate.Wait();
+        try
+        {
+            var last = AuditLogs
+                .AsNoTracking()
+                .OrderByDescending(a => a.SequenceNumber)
+                .ThenByDescending(a => a.Id)
+                .Select(a => new { a.SequenceNumber, a.RecordHash })
+                .FirstOrDefault();
+
+            long nextSeq = (last?.SequenceNumber ?? 0) + 1;
+            string prevHash = last?.RecordHash ?? AuditLog.GenesisHash;
+
+            foreach (var log in pendingAudits)
+            {
+                log.SealChain(nextSeq, prevHash);
+                nextSeq++;
+                prevHash = log.RecordHash;
+            }
+        }
+        finally
+        {
+            AuditChainGate.Release();
+        }
     }
 
     private void EnsureAuditLogsAppendOnly()
@@ -44,9 +115,16 @@ public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, Applicatio
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
-        base.OnModelCreating(builder); // Must call base — sets up Identity tables
+        base.OnModelCreating(builder);
 
-        // Apply all entity configurations from this assembly
+        foreach (var entityType in builder.Model.GetEntityTypes())
+        {
+            if (typeof(IHasDomainEvents).IsAssignableFrom(entityType.ClrType))
+            {
+                builder.Entity(entityType.ClrType).Ignore(nameof(IHasDomainEvents.DomainEvents));
+            }
+        }
+
         builder.ApplyConfigurationsFromAssembly(typeof(AccessDeskDbContext).Assembly);
     }
 }

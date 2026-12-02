@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Infrastructure.Persistence;
@@ -29,13 +30,41 @@ public static class DatabaseSeeder
         await SeedApplicationsAsync(db, users, logger);
         await SeedSodConflictsAsync(db, logger);
         await SeedSampleRequestsAsync(db, users, logger);
+        await BackfillLegacyAuditHashesAsync(db, logger);
+    }
+
+    private static async Task BackfillLegacyAuditHashesAsync(AccessDeskDbContext db, ILogger logger)
+    {
+        if (!await db.AuditLogs.AnyAsync(l => l.RecordHash == ""))
+            return;
+
+        var allLogs = await db.AuditLogs
+            .AsNoTracking()
+            .OrderBy(l => l.SequenceNumber)
+            .ThenBy(l => l.Id)
+            .ToListAsync();
+
+        string prevHash = AuditLog.GenesisHash;
+        long seq = 1;
+        foreach (var log in allLogs)
+        {
+            var outcome = string.IsNullOrEmpty(log.Outcome) ? AuditOutcomes.Success : log.Outcome;
+            log.Outcome = outcome;
+            log.SealChain(seq, prevHash);
+
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE AuditLogs SET SequenceNumber = {seq}, Outcome = {outcome}, PreviousHash = {log.PreviousHash}, RecordHash = {log.RecordHash} WHERE Id = {log.Id}");
+
+            prevHash = log.RecordHash;
+            seq++;
+        }
+
+        logger.LogInformation("Backfilled hash chain for {Count} legacy audit log record(s)", allLogs.Count);
     }
 
     private static async Task SeedRolesAsync(RoleManager<ApplicationRole> roleManager, ILogger logger)
     {
-        string[] roles = ["Employee", "Manager", "AppOwner", "SecurityAdmin"];
-
-        foreach (var role in roles)
+        foreach (var role in Roles.All)
         {
             if (!await roleManager.RoleExistsAsync(role))
             {

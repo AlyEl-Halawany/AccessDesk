@@ -1,51 +1,68 @@
+using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
+using AccessDesk.Infrastructure.BackgroundServices;
+using AccessDesk.Infrastructure.HealthChecks;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Persistence.Repositories;
 using AccessDesk.Infrastructure.Services;
 
 namespace AccessDesk.Infrastructure;
 
-/// <summary>
-/// Extension method that wires up all Infrastructure services into the DI container.
-/// The API project calls this once in Program.cs. This keeps Program.cs clean and
-/// Infrastructure self-contained.
-/// </summary>
 public static class InfrastructureServiceExtensions
 {
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        // --- Database ---
+        // --- Database & Unit of Work ---
         services.AddDbContext<AccessDeskDbContext>(options =>
             options.UseSqlServer(
                 configuration.GetConnectionString("DefaultConnection"),
                 sql => sql.MigrationsAssembly(typeof(AccessDeskDbContext).Assembly.FullName)));
 
+        services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+
         // --- ASP.NET Core Identity ---
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
         {
-            // Reasonable password policy — not too strict to block demo, not too weak
             options.Password.RequiredLength = 8;
             options.Password.RequireDigit = true;
             options.Password.RequireUppercase = true;
             options.Password.RequireLowercase = true;
             options.Password.RequireNonAlphanumeric = true;
 
-            // Lock account after 5 failed attempts for 5 minutes
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
             options.Lockout.MaxFailedAccessAttempts = 5;
         })
         .AddEntityFrameworkStores<AccessDeskDbContext>()
         .AddDefaultTokenProviders();
+
+        // --- Token Revocation & External IdP ---
+        services.AddSingleton<ITokenRevocationStore, TokenRevocationStore>();
+        services.AddSingleton<ICorrelationContext, CorrelationContextAccessor>();
+        services.Configure<OidcSettings>(configuration.GetSection(OidcSettings.SectionName));
+        services.AddScoped<IExternalIdentityProvider, ConfiguredExternalIdentityProvider>();
+
+        // --- Observability & Worker State ---
+        services.AddSingleton<IAccessDeskMetrics, AccessDeskMetrics>();
+        services.AddSingleton<PrometheusMetricsCollector>();
+        services.AddSingleton<ExpiryWorkerState>();
+
+        services.AddHealthChecks()
+            .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
+            .AddCheck<DatabaseHealthCheck>("database", tags: ["ready"])
+            .AddCheck<ExpiryWorkerHealthCheck>("expiry_worker", tags: ["ready"])
+            .AddCheck<SmtpHealthCheck>("smtp", failureStatus: HealthStatus.Degraded, tags: ["ready"]);
 
         // --- JWT Authentication ---
         var jwtSection = configuration.GetSection(JwtSettings.SectionName);
@@ -68,7 +85,29 @@ public static class InfrastructureServiceExtensions
                 ValidateAudience = true,
                 ValidAudience = jwtSettings.Audience,
                 ValidateLifetime = true,
-                ClockSkew = TimeSpan.Zero // No grace period — tokens expire exactly when they say
+                ClockSkew = TimeSpan.Zero
+            };
+
+            options.Events = new JwtBearerEvents
+            {
+                OnTokenValidated = async context =>
+                {
+                    var subClaim = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                    var tvClaim = context.Principal?.FindFirstValue(TokenService.TokenVersionClaim);
+
+                    if (!int.TryParse(subClaim, out var userId) || !int.TryParse(tvClaim, out var tokenVersion))
+                    {
+                        context.Fail("Malformed token claims.");
+                        return;
+                    }
+
+                    var store = context.HttpContext.RequestServices.GetRequiredService<ITokenRevocationStore>();
+                    var minValidVersion = await store.GetMinimumValidTokenVersionAsync(userId, context.HttpContext.RequestAborted);
+                    if (tokenVersion < minValidVersion)
+                    {
+                        context.Fail("Access token has been revoked.");
+                    }
+                }
             };
         });
 

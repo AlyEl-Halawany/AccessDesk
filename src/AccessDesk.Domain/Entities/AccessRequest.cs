@@ -1,5 +1,7 @@
 using AccessDesk.Domain.Common;
 using AccessDesk.Domain.Enums;
+using AccessDesk.Domain.Events;
+using AccessDesk.Domain.Exceptions;
 
 namespace AccessDesk.Domain.Entities;
 
@@ -7,7 +9,7 @@ namespace AccessDesk.Domain.Entities;
 /// An employee's request to gain access to a specific application at a specific level.
 ///
 /// The approval workflow is:
-///   1. Employee submits → status = PendingManager
+///   1. Employee submits → status = PendingManager (or FlaggedForReview on non-blocking SoD)
 ///   2. Manager approves → status = PendingOwner
 ///   3. App owner approves → status = Approved, access is granted
 ///   4. Either rejects → status = Rejected
@@ -58,21 +60,65 @@ public class AccessRequest : BaseEntity
     // Navigation
     public ICollection<AuditLog> AuditLogs { get; set; } = new List<AuditLog>();
 
-    // --- Domain methods (business logic lives here, not in services) ---
+    // --- Domain factory and transition methods ---
+
+    public static AccessRequest Create(
+        int requesterId,
+        int applicationId,
+        AccessLevel requestedLevel,
+        string justification,
+        int durationDays)
+    {
+        if (requesterId <= 0)
+            throw new DomainException("RequesterId must be positive.");
+        if (applicationId <= 0)
+            throw new DomainException("ApplicationId must be positive.");
+        if (string.IsNullOrWhiteSpace(justification) || justification.Trim().Length < 20)
+            throw new DomainException("Justification must be at least 20 characters.");
+        if (durationDays is < 1 or > 365)
+            throw new DomainException("DurationDays must be between 1 and 365.");
+
+        return new AccessRequest
+        {
+            RequesterId = requesterId,
+            ApplicationId = applicationId,
+            RequestedLevel = requestedLevel,
+            Justification = justification.Trim(),
+            DurationDays = durationDays,
+            Status = RequestStatus.PendingManager
+        };
+    }
+
+    public void RecordSubmissionEvent()
+    {
+        AddDomainEvent(new RequestSubmittedEvent(
+            Id,
+            RequesterId,
+            ApplicationId,
+            RequestedLevel,
+            HasSodConflict,
+            DateTime.UtcNow));
+    }
 
     /// <summary>
     /// Manager approves the request. Moves it to PendingOwner state.
-    /// Throws if the request is not in the right state.
+    /// Rejects self-approval and invalid states.
     /// </summary>
     public void ApproveByManager(int managerId)
     {
+        if (managerId == RequesterId)
+            throw new DomainAuthorizationException("Self-approval is prohibited.");
+
         if (Status != RequestStatus.PendingManager)
-            throw new InvalidOperationException($"Cannot approve a request with status '{Status}'.");
+            throw new InvalidStateTransitionException($"Cannot approve a request with status '{Status}'.");
 
         ManagerApproverId = managerId;
         ManagerDecisionAt = DateTime.UtcNow;
         Status = RequestStatus.PendingOwner;
         Touch();
+
+        AddDomainEvent(new RequestApprovedEvent(
+            Id, RequesterId, managerId, IsFinalOwnerApproval: false, Status, DateTime.UtcNow));
     }
 
     /// <summary>
@@ -80,26 +126,35 @@ public class AccessRequest : BaseEntity
     /// </summary>
     public void ApproveByOwner(int ownerId)
     {
+        if (ownerId == RequesterId)
+            throw new DomainAuthorizationException("Self-approval is prohibited.");
+
         if (Status != RequestStatus.PendingOwner)
-            throw new InvalidOperationException($"Cannot approve a request with status '{Status}'.");
+            throw new InvalidStateTransitionException($"Cannot approve a request with status '{Status}'.");
 
         OwnerApproverId = ownerId;
         OwnerDecisionAt = DateTime.UtcNow;
         AccessGrantedAt = DateTime.UtcNow;
         Status = RequestStatus.Approved;
         Touch();
+
+        AddDomainEvent(new RequestApprovedEvent(
+            Id, RequesterId, ownerId, IsFinalOwnerApproval: true, Status, DateTime.UtcNow));
     }
 
     /// <summary>Reject at any active approval step. A reason is mandatory.</summary>
     public void Reject(int approverId, string reason, bool isManager)
     {
+        if (approverId == RequesterId)
+            throw new DomainAuthorizationException("Requesters cannot reject their own requests; cancel instead.");
+
         if (Status != RequestStatus.PendingManager && Status != RequestStatus.PendingOwner)
-            throw new InvalidOperationException($"Cannot reject a request with status '{Status}'.");
+            throw new InvalidStateTransitionException($"Cannot reject a request with status '{Status}'.");
 
         if (string.IsNullOrWhiteSpace(reason))
             throw new ArgumentException("A rejection reason is required.", nameof(reason));
 
-        RejectionReason = reason;
+        RejectionReason = reason.Trim();
         Status = RequestStatus.Rejected;
 
         if (isManager)
@@ -114,6 +169,9 @@ public class AccessRequest : BaseEntity
         }
 
         Touch();
+
+        AddDomainEvent(new RequestRejectedEvent(
+            Id, RequesterId, approverId, RejectionReason, isManager, DateTime.UtcNow));
     }
 
     /// <summary>Employee cancels their own request.</summary>
@@ -121,35 +179,52 @@ public class AccessRequest : BaseEntity
     {
         if (Status == RequestStatus.Approved || Status == RequestStatus.Rejected
             || Status == RequestStatus.Cancelled || Status == RequestStatus.Expired)
-            throw new InvalidOperationException($"Cannot cancel a request with status '{Status}'.");
+            throw new InvalidStateTransitionException($"Cannot cancel a request with status '{Status}'.");
 
         Status = RequestStatus.Cancelled;
         Touch();
     }
 
-    /// <summary>Background service calls this when the access duration elapses.</summary>
+    /// <summary>Background service or revocation path transitions approved access to Expired.</summary>
     public void Expire()
     {
         if (Status != RequestStatus.Approved)
-            throw new InvalidOperationException("Only approved requests can expire.");
+            throw new InvalidStateTransitionException("Only approved requests can expire.");
 
         Status = RequestStatus.Expired;
         Touch();
+
+        AddDomainEvent(new AccessExpiredEvent(Id, RequesterId, ApplicationId, DateTime.UtcNow));
     }
 
     /// <summary>Flag the request because a separation-of-duties conflict was detected.</summary>
-    public void FlagForSodReview()
+    public void FlagForSodReview(string? description = null)
     {
+        if (Status != RequestStatus.PendingManager && Status != RequestStatus.PendingOwner)
+            throw new InvalidStateTransitionException($"Cannot flag a request with status '{Status}' for SoD review.");
+
         HasSodConflict = true;
         Status = RequestStatus.FlaggedForReview;
         Touch();
+
+        AddDomainEvent(new SodConflictDetectedEvent(
+            Id,
+            RequesterId,
+            ApplicationId,
+            RequestedLevel,
+            IsBlocking: false,
+            description ?? "Separation of Duties conflict detected.",
+            DateTime.UtcNow));
     }
 
     /// <summary>SecurityAdmin clears or rejects a request flagged for SoD review.</summary>
-    public void ResolveSodConflict(bool allow, string? note)
+    public void ResolveSodConflict(bool allow, string? note, int? resolverId = null)
     {
+        if (resolverId.HasValue && resolverId.Value == RequesterId)
+            throw new DomainAuthorizationException("Security administrators cannot clear SoD conflicts on their own requests.");
+
         if (Status != RequestStatus.FlaggedForReview)
-            throw new InvalidOperationException("Only requests flagged for SoD review can be resolved.");
+            throw new InvalidStateTransitionException("Only requests flagged for SoD review can be resolved.");
 
         if (allow)
         {

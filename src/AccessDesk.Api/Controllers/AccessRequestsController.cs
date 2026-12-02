@@ -2,9 +2,16 @@ using System.Security.Claims;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 using AccessDesk.Application.AccessRequests.Commands;
 using AccessDesk.Application.AccessRequests.Queries;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
+using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
+using AccessDesk.Domain.Interfaces;
+using AccessDesk.Infrastructure.Persistence;
 
 namespace AccessDesk.Api.Controllers;
 
@@ -23,7 +30,6 @@ public class AccessRequestsController : ControllerBase
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>Get all access requests submitted by the current user.</summary>
     [HttpGet("my")]
     public async Task<IActionResult> GetMyRequests(
         [FromQuery] int page = 1,
@@ -36,7 +42,6 @@ public class AccessRequestsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Get currently active (Approved) access grants for the current user.</summary>
     [HttpGet("my-access")]
     public async Task<IActionResult> GetMyActiveAccess([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
@@ -44,18 +49,17 @@ public class AccessRequestsController : ControllerBase
         return Ok(active);
     }
 
-    /// <summary>Get a specific access request by ID.</summary>
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
-        bool isAdmin = User.IsInRole("SecurityAdmin");
+        bool isAdmin = User.IsInRole(Roles.SecurityAdmin);
         var result = await _mediator.Send(new GetRequestByIdQuery(id, CurrentUserId, isAdmin));
         if (result is null) return NotFound();
         return Ok(result);
     }
 
-    /// <summary>Submit a new access request.</summary>
     [HttpPost]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Submit([FromBody] SubmitRequestBody body)
     {
         var cmd = new SubmitAccessRequestCommand(
@@ -74,32 +78,32 @@ public class AccessRequestsController : ControllerBase
             new { requestId = result.RequestId, hasSodConflict = result.HasSodConflict });
     }
 
-    /// <summary>Approve a request (manager or owner step).</summary>
     [HttpPost("{id:int}/approve")]
-    [Authorize(Roles = "Manager,AppOwner")]
+    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Approve(int id, [FromBody] ApproveBody body)
     {
-        bool isManager = User.IsInRole("Manager");
+        bool isManager = User.IsInRole(Roles.Manager);
         var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId, isManager));
 
         if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
         return Ok(new { message = "Request approved successfully." });
     }
 
-    /// <summary>Reject a request with a mandatory reason.</summary>
     [HttpPost("{id:int}/reject")]
-    [Authorize(Roles = "Manager,AppOwner")]
+    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Reject(int id, [FromBody] RejectBody body)
     {
-        bool isManager = User.IsInRole("Manager");
+        bool isManager = User.IsInRole(Roles.Manager);
         var result = await _mediator.Send(new RejectRequestCommand(id, CurrentUserId, body.Reason, isManager));
 
         if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
         return Ok(new { message = "Request rejected." });
     }
 
-    /// <summary>Cancel your own pending request.</summary>
     [HttpPost("{id:int}/cancel")]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Cancel(int id)
     {
         var result = await _mediator.Send(new CancelRequestCommand(id, CurrentUserId));
@@ -107,72 +111,93 @@ public class AccessRequestsController : ControllerBase
         return Ok(new { message = "Request cancelled." });
     }
 
-    /// <summary>Get requests pending approval (for managers and owners).</summary>
     [HttpGet("pending")]
-    [Authorize(Roles = "Manager,AppOwner")]
+    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
     public async Task<IActionResult> GetPendingApprovals([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        bool isManager = User.IsInRole("Manager");
+        bool isManager = User.IsInRole(Roles.Manager);
         var result = await _mediator.Send(new GetPendingApprovalsQuery(CurrentUserId, isManager, page, pageSize), ct);
         return Ok(result);
     }
 
-    /// <summary>SecurityAdmin resolves a request flagged for Separation of Duties review.</summary>
+    /// <summary>Lists requests flagged for SecurityAdmin SoD conflict resolution.</summary>
+    [HttpGet("flagged")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    public async Task<IActionResult> GetFlaggedRequests([FromServices] AccessDeskDbContext db, CancellationToken ct)
+    {
+        var flagged = await db.AccessRequests
+            .Include(r => r.Requester)
+            .Include(r => r.Application)
+            .Where(r => r.Status == RequestStatus.FlaggedForReview)
+            .OrderBy(r => r.CreatedAt)
+            .Select(r => new
+            {
+                r.Id,
+                r.RequesterId,
+                RequesterName = r.Requester.FullName,
+                r.ApplicationId,
+                ApplicationName = r.Application.Name,
+                RequestedLevel = r.RequestedLevel.ToString(),
+                r.Justification,
+                r.DurationDays,
+                Status = r.Status.ToString(),
+                r.CreatedAt,
+                r.HasSodConflict
+            })
+            .ToListAsync(ct);
+
+        return Ok(flagged);
+    }
+
     [HttpPost("{id:int}/sod-resolve")]
-    [Authorize(Roles = "SecurityAdmin")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> ResolveSodConflict(
         int id,
         [FromBody] ResolveSodBody body,
-        [FromServices] AccessDesk.Domain.Interfaces.IAccessRequestRepository requests,
-        [FromServices] AccessDesk.Domain.Interfaces.IAuditLogRepository auditLogs,
-        [FromServices] AccessDesk.Domain.Interfaces.INotificationRepository notifications,
+        [FromServices] IAccessRequestRepository requests,
+        [FromServices] IAuditLogRepository auditLogs,
+        [FromServices] INotificationRepository notifications,
+        [FromServices] IUnitOfWork unitOfWork,
+        [FromServices] ICorrelationContext correlation,
         CancellationToken ct)
     {
         var request = await requests.GetByIdWithDetailsAsync(id, ct);
         if (request is null) return NotFound();
 
         var oldStatus = request.Status.ToString();
-        try
-        {
-            request.ResolveSodConflict(body.Allow, body.Note);
-        }
-        catch (InvalidOperationException)
-        {
-            return BadRequest(new { message = "Only requests flagged for SoD review can be resolved here." });
-        }
+        request.ResolveSodConflict(body.Allow, body.Note, CurrentUserId);
 
-        if (body.Allow)
+        await unitOfWork.ExecuteInTransactionAsync(async token =>
         {
-            await requests.SaveChangesAsync(ct);
+            await auditLogs.AddAsync(AuditLog.Create(
+                body.Allow ? AuditActions.RequestSodCleared : AuditActions.RequestSodRejected,
+                EntityTypes.AccessRequest,
+                request.Id,
+                CurrentUserId,
+                details: body.Allow
+                    ? $"Cleared by SecurityAdmin. Note: {body.Note}"
+                    : $"Rejected by SecurityAdmin: {request.RejectionReason}",
+                oldValues: oldStatus,
+                newValues: request.Status.ToString(),
+                accessRequestId: request.Id,
+                correlationId: correlation.CorrelationId), token);
 
-            await auditLogs.AddAsync(AccessDesk.Domain.Entities.AuditLog.Create(
-                "AccessRequest.SodCleared", "AccessRequest", request.Id, CurrentUserId,
-                details: $"Cleared by SecurityAdmin. Note: {body.Note}",
-                oldValues: oldStatus, newValues: request.Status.ToString(),
-                accessRequestId: request.Id), ct);
-        }
-        else
-        {
-            await requests.SaveChangesAsync(ct);
-
-            await auditLogs.AddAsync(AccessDesk.Domain.Entities.AuditLog.Create(
-                "AccessRequest.SodRejected", "AccessRequest", request.Id, CurrentUserId,
-                details: $"Rejected by SecurityAdmin: {request.RejectionReason}",
-                oldValues: oldStatus, newValues: request.Status.ToString(),
-                accessRequestId: request.Id), ct);
-
-            await notifications.AddAsync(new AccessDesk.Domain.Entities.Notification
+            if (!body.Allow)
             {
-                RecipientId = request.RequesterId,
-                Type = NotificationType.RequestRejected,
-                Message = $"Your access request for {request.Application.Name} was rejected due to a Separation of Duties conflict.",
-                Link = $"/requests/{request.Id}",
-                AccessRequestId = request.Id
-            }, ct);
-            await notifications.SaveChangesAsync(ct);
-        }
+                await notifications.AddAsync(new Notification
+                {
+                    RecipientId = request.RequesterId,
+                    Type = NotificationType.RequestRejected,
+                    Message = $"Your access request for {request.Application.Name} was rejected due to a Separation of Duties conflict.",
+                    Link = $"/requests/{request.Id}",
+                    AccessRequestId = request.Id
+                }, token);
+            }
 
-        await auditLogs.SaveChangesAsync(ct);
+            await unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
         return Ok(new { message = body.Allow ? "Request cleared for manager approval." : "Request rejected." });
     }
 }

@@ -2,6 +2,9 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 
@@ -14,22 +17,27 @@ public class ApplicationsController : ControllerBase
 {
     private readonly IApplicationRepository _applications;
     private readonly IAuditLogRepository _auditLogs;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ICorrelationContext _correlation;
     private readonly UserManager<ApplicationUser> _userManager;
 
     public ApplicationsController(
         IApplicationRepository applications,
         IAuditLogRepository auditLogs,
+        IUnitOfWork unitOfWork,
+        ICorrelationContext correlation,
         UserManager<ApplicationUser> userManager)
     {
         _applications = applications;
         _auditLogs = auditLogs;
+        _unitOfWork = unitOfWork;
+        _correlation = correlation;
         _userManager = userManager;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>List all active applications in the catalog.</summary>
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
@@ -46,7 +54,6 @@ public class ApplicationsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Get details for a single application.</summary>
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
@@ -63,9 +70,9 @@ public class ApplicationsController : ControllerBase
             app.CreatedAt));
     }
 
-    /// <summary>Create a new application in the catalog (SecurityAdmin only).</summary>
     [HttpPost]
-    [Authorize(Roles = "SecurityAdmin")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Create([FromBody] CreateApplicationBody body, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(body.Name))
@@ -83,24 +90,28 @@ public class ApplicationsController : ControllerBase
             IsActive = true
         };
 
-        await _applications.AddAsync(app, ct);
-        await _applications.SaveChangesAsync(ct);
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _applications.AddAsync(app, token);
+            await _unitOfWork.SaveChangesAsync(token);
 
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "Application.Created",
-            "Application",
-            app.Id,
-            CurrentUserId,
-            details: $"Created application '{app.Name}' with owner {owner.FullName}."), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.ApplicationCreated,
+                EntityTypes.Application,
+                app.Id,
+                CurrentUserId,
+                correlationId: _correlation.CorrelationId,
+                details: $"Created application '{app.Name}' with owner {owner.FullName}."), token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return CreatedAtAction(nameof(GetById), new { id = app.Id },
             new ApplicationDto(app.Id, app.Name, app.Description, app.OwnerId, owner.FullName, app.IsActive, app.CreatedAt));
     }
 
-    /// <summary>Update an existing application's metadata or owner (SecurityAdmin only).</summary>
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "SecurityAdmin")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Update(int id, [FromBody] UpdateApplicationBody body, CancellationToken ct)
     {
         var app = await _applications.GetByIdAsync(id, ct);
@@ -120,19 +131,49 @@ public class ApplicationsController : ControllerBase
         app.OwnerId = body.OwnerId;
         app.IsActive = body.IsActive;
 
-        await _applications.SaveChangesAsync(ct);
-
         var newSummary = $"{app.Name} (OwnerId={app.OwnerId}, Active={app.IsActive})";
-        await _auditLogs.AddAsync(AuditLog.Create(
-            "Application.Updated",
-            "Application",
-            app.Id,
-            CurrentUserId,
-            oldValues: oldSummary,
-            newValues: newSummary), ct);
-        await _auditLogs.SaveChangesAsync(ct);
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.ApplicationUpdated,
+                EntityTypes.Application,
+                app.Id,
+                CurrentUserId,
+                oldValues: oldSummary,
+                newValues: newSummary,
+                correlationId: _correlation.CorrelationId), token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return Ok(new ApplicationDto(app.Id, app.Name, app.Description, app.OwnerId, owner.FullName, app.IsActive, app.CreatedAt));
+    }
+
+    [HttpDelete("{id:int}")]
+    [Authorize(Roles = Roles.SecurityAdmin)]
+    [EnableRateLimiting("api-write")]
+    public async Task<IActionResult> SoftDelete(int id, CancellationToken ct)
+    {
+        var app = await _applications.GetByIdAsync(id, ct);
+        if (app is null) return NotFound();
+
+        app.SoftDelete(CurrentUserId);
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.ApplicationDeleted,
+                EntityTypes.Application,
+                app.Id,
+                CurrentUserId,
+                oldValues: "IsDeleted=false",
+                newValues: "IsDeleted=true",
+                correlationId: _correlation.CorrelationId,
+                details: $"Soft-deleted application '{app.Name}'."), token);
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
+
+        return NoContent();
     }
 }
 
