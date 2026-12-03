@@ -51,3 +51,79 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  governance-e2e:
+    name: SQL Server and Browser Governance Tests
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: "AccessDesk_CI_Only!2026"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'AccessDesk_CI_Only!2026' -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://127.0.0.1:5201
+      Jwt__Secret: "AccessDesk CI signing secret, never use outside automated tests 2026"
+      ConnectionStrings__DefaultConnection: "Server=127.0.0.1,1433;Database=AccessDeskE2E;User Id=sa;Password=AccessDesk_CI_Only!2026;TrustServerCertificate=True;MultipleActiveResultSets=true"
+      ACCESSDESK_SQLSERVER_CONNECTION: "Server=127.0.0.1,1433;Database=AccessDeskE2E;User Id=sa;Password=AccessDesk_CI_Only!2026;TrustServerCertificate=True;MultipleActiveResultSets=true"
+      ACCESSDESK_URL: http://127.0.0.1:5173
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build API and SQL test project
+        run: dotnet build AccessDesk.slnx --configuration Release
+
+      - name: Start API
+        run: |
+          dotnet run --project src/AccessDesk.Api --configuration Release --no-build --no-launch-profile > /tmp/accessdesk-api.log 2>&1 &
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:5201/health/ready; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/accessdesk-api.log
+          exit 1
+
+      - name: Run SQL Server rowversion test
+        run: dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj --no-build --configuration Release --filter FullyQualifiedName~SqlServerConcurrencyTests
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Start Vite
+        working-directory: frontend
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/accessdesk-vite.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:5173/login > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/accessdesk-vite.log
+          exit 1
+
+      - name: Run browser governance flow
+        working-directory: frontend
+        run: npm run test:e2e
