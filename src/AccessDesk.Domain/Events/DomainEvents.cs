@@ -1,9 +1,8 @@
-using MediatR;
 using AccessDesk.Domain.Enums;
 
 namespace AccessDesk.Domain.Events;
 
-public interface IDomainEvent : INotification
+public interface IDomainEvent
 {
     DateTime OccurredAt { get; }
 }

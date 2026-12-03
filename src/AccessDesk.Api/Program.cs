@@ -183,10 +183,13 @@ if (!app.Environment.IsEnvironment("Testing"))
 {
     var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
     using var scope = app.Services.CreateScope();
-    await scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>().Database.MigrateAsync();
+    var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
+    await db.Database.MigrateAsync();
 
     if (app.Environment.IsDevelopment())
         await DatabaseSeeder.SeedAsync(app.Services, logger);
+
+    await AuditLogChainInitializer.BackfillLegacyRowsAsync(db, logger);
 }
 
 app.Run();

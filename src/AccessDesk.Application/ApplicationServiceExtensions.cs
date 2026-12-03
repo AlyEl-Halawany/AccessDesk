@@ -2,6 +2,8 @@ using FluentValidation;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using AccessDesk.Application.Common.Behaviors;
+using AccessDesk.Application.Common.Events;
+using AccessDesk.Application.Common.Interfaces;
 
 namespace AccessDesk.Application;
 
@@ -16,6 +18,7 @@ public static class ApplicationServiceExtensions
         // Register all MediatR handlers from this assembly
         services.AddMediatR(cfg =>
             cfg.RegisterServicesFromAssembly(typeof(ApplicationServiceExtensions).Assembly));
+        services.AddScoped<IDomainEventDispatcher, MediatRDomainEventDispatcher>();
 
         // Register all FluentValidation validators from this assembly
         services.AddValidatorsFromAssembly(typeof(ApplicationServiceExtensions).Assembly);
