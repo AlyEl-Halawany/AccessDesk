@@ -77,4 +77,16 @@ public class DomainAuditAndUserTests
         first.Details = "tampered";
         first.ComputeHash().Should().NotBe(first.RecordHash);
     }
+
+    [Fact]
+    public void AuditLog_ComputeHash_MatchesAfterSqlServerUnspecifiedKindRoundTrip()
+    {
+        var log = AuditLog.Create(AuditActions.RequestSubmitted, EntityTypes.AccessRequest, 1, actorId: 4, details: "sql");
+        log.SealChain(1, AuditLog.GenesisHash);
+
+        // SQL Server datetime2 materializes DateTime with DateTimeKind.Unspecified
+        log.Timestamp = DateTime.SpecifyKind(log.Timestamp, DateTimeKind.Unspecified);
+
+        log.ComputeHash().Should().Be(log.RecordHash);
+    }
 }
