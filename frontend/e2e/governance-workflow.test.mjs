@@ -4,46 +4,60 @@ import { chromium } from 'playwright';
 
 const baseUrl = process.env.ACCESSDESK_URL ?? 'http://127.0.0.1:5173';
 
-test('employee request completes manager and owner approvals', async () => {
+test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain verification, and admin views', async () => {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  const uniqueJustification = `E2E quarterly release deployment verification ${Date.now()}.`;
 
   async function login(accountLabel) {
-    await page.goto(`${baseUrl}/login`);
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: accountLabel }).click();
     await page.getByRole('button', { name: 'Sign In' }).click();
-    await page.waitForURL(`${baseUrl}/`);
+    await page.waitForURL(`${baseUrl}/`, { timeout: 15000 });
   }
 
   try {
+    // 1. Employee RBAC guard check + submit request
     await login('Employee (Charlie)');
+    await page.goto(`${baseUrl}/audit-logs`);
+    await page.getByText('Access restricted').waitFor();
+
     await page.goto(`${baseUrl}/requests/new`);
     const applicationSelect = page.locator('select').first();
     const applicationOption = applicationSelect.locator('option').filter({ hasText: 'GitHub Enterprise' }).first();
     await applicationSelect.selectOption(await applicationOption.getAttribute('value'));
-    await page.locator('textarea').fill(
-      'The release team needs repository access to prepare the quarterly deployment.'
-    );
+    await page.locator('textarea').fill(uniqueJustification);
     await page.getByRole('button', { name: 'Submit request' }).click();
     await page.getByRole('heading', { name: 'My requests' }).waitFor();
-    await page.getByText('quarterly deployment').waitFor();
+    await page.getByText(uniqueJustification).waitFor();
 
+    // 2. Manager approval
     await login('Manager (Alice)');
     await page.goto(`${baseUrl}/approvals`);
-    const managerCard = page.getByText('quarterly deployment').locator('xpath=../..');
+    const managerCard = page.getByText(uniqueJustification).locator('xpath=../..');
     await managerCard.getByRole('button', { name: 'Approve' }).click();
-    await page.getByText('quarterly deployment').waitFor({ state: 'detached' });
+    await page.getByText(uniqueJustification).waitFor({ state: 'detached' });
 
+    // 3. AppOwner approval
     await login('App Owner (Bob)');
     await page.goto(`${baseUrl}/approvals`);
-    const ownerCard = page.getByText('quarterly deployment').locator('xpath=../..');
+    const ownerCard = page.getByText(uniqueJustification).locator('xpath=../..');
     await ownerCard.getByRole('button', { name: 'Approve' }).click();
-    await page.getByText('quarterly deployment').waitFor({ state: 'detached' });
+    await page.getByText(uniqueJustification).waitFor({ state: 'detached' });
 
-    await login('Employee (Charlie)');
-    await page.goto(`${baseUrl}/my-access`);
-    await page.getByText('GitHub Enterprise').waitFor();
-    assert.equal(await page.getByText('quarterly deployment').count(), 1);
+    // 4. SecurityAdmin verifies audit log hash chain, catalog/SoD, and JML console
+    await login('Security Admin');
+    await page.goto(`${baseUrl}/audit-logs`);
+    await page.getByText(/Hash chain verified across/i).waitFor();
+    assert.ok((await page.getByText(/Access Request · Approved By Owner/i).count()) >= 1);
+
+    await page.goto(`${baseUrl}/applications`);
+    await page.getByRole('heading', { name: 'Applications and SoD' }).waitFor();
+    await page.getByText('GitHub Enterprise').first().waitFor();
+
+    await page.goto(`${baseUrl}/jml`);
+    await page.getByRole('heading', { name: 'Joiner, mover, leaver' }).waitFor();
+    await page.getByText('Charlie Dev').waitFor();
   } finally {
     await browser.close();
   }
