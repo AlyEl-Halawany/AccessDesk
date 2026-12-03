@@ -1,22 +1,17 @@
 # Known Issues and Limitations
 
-1. **MailHog is not running locally.** Review campaign email dispatch logs `SocketException (10061)` for `localhost:1025`. Campaign records persist; use Docker Compose or configure a reachable SMTP server to test delivery.
-2. **Docker Compose is unverified.** Docker is not installed in this environment. SQL Server Express is installed and the API was verified against it independently.
-3. **GitHub repository metadata is incomplete.** The project description and topics are not set. The latest CI run (`47004842117`) passed; use `gh repo edit` after choosing the preferred description/topics.
-4. **Historical repository contains development-only Compose fallbacks.** The original `e04df7a` commit included a demo SQL SA password and demo JWT signing value. Current `docker-compose.yml` requires `MSSQL_SA_PASSWORD` and `JWT_SECRET` instead. These were public development placeholders, not production credentials; Git history was not rewritten.
-5. **Access JWT revocation is delayed until expiry.** Refresh-token revocation and leaver processing stop future refreshes, but existing stateless access JWTs remain valid until their short expiration.
-6. **Audit protection is tamper-evident, not immutable.** API/repository expose search and EF rejects tracked update/delete operations; SHA-256 chaining and `/api/audit-logs/verify` detect partial changes. A database administrator can still rewrite the entire chain; external immutable retention is not implemented.
-7. **Frontend bundle is large.** `npm run build` succeeds, with a Vite advisory that the minified JavaScript chunk exceeds 500 kB.
-8. **Production/negative security coverage is incomplete.** Most integration tests use EF InMemory. The SQL Server 2022 + Playwright workflow passed in GitHub Actions run `47004842117`; broad authorization attack cases, populated legacy-row backfill, and multi-instance behavior remain unverified.
-9. **Multi-instance coordination is incomplete.** Audit sequence locking and token-revocation cache state are process-local; a distributed deployment needs shared coordination/storage and an outbox for reliable event delivery.
+1. **Docker Compose is not runtime-verified on this local Windows host.** Docker Desktop is not installed locally, so `docker compose up --build` has not been executed end-to-end on this machine (SQL Server 2022, API, and Playwright E2E are verified via GitHub Actions and local SQL Server Express).
+2. **Process-local cache/lock scope for single-node deployments.** `TokenRevocationStore`, ASP.NET Core rate limiters, and `AuditChainGate` (`SemaphoreSlim`) operate in-memory per process. Multi-replica deployments require Redis (`IDistributedCache`), distributed rate limiting, and database-level sequence coordination.
+3. **Audit hash chaining is tamper-evident, not DBA-proof.** `GET /api/audit-logs/verify` detects out-of-band modifications, deletions, or reordering, but a privileged DBA could rewrite the entire chain from `GENESIS`. External WORM/SIEM log shipping is required for strict non-repudiation.
+4. **MailHog is optional locally.** If no SMTP server is listening at `localhost:1025`, `/health/ready` reports `smtp: Degraded` and email dispatch logs a warning without blocking access workflows or review campaigns.
+5. **Frontend JavaScript bundle size advisory.** `npm run build` succeeds cleanly with Vite's advisory that the single minified chunk (~838 kB) exceeds 500 kB due to Recharts; route-level `React.lazy()` code splitting can reduce initial bundle size.
+6. **External OIDC provider validation is an abstraction seam.** `IExternalIdentityProvider` and `OidcSettings` define the external IdP contract (`GET /api/auth/providers`), pending binding to a live Entra ID/Okta tenant.
+7. **Historical Compose commit.** Early git commit `e04df7a` contained development-only Compose fallback values; current `docker-compose.yml` requires explicit environment variables. No production secrets exist in the repository.
 
-## Verified against SQL Server Express 2025 (2026-11-28)
+## Verified State (2026-12-03)
 
-- Migrations applied to `AccessDeskDb`; development seeding and demo login succeeded.
-- Live API flows passed: request creation, manager approval, owner approval, blocking SoD rule, audit search, review campaign creation, and JML joiner/mover/leaver.
-- Expiry worker transitioned an expired grant to `Expired` and appended an `AccessRequest.Expired` audit event.
-- Hashed refresh-token persistence, rotation/reuse handling, `/health`, security headers, login rate limiting, bounded request pagination, and refresh rotation transaction were verified against the live API.
-- The opt-in SQL Server concurrency test ran and passed using `ACCESSDESK_SQLSERVER_CONNECTION`.
-- `dotnet list AccessDesk.slnx package --vulnerable --include-transitive` reported no vulnerable packages.
-- Playwright screenshots were captured from the Development app and saved under `docs/screenshots/`.
-- Git-history scan found no private-key markers, AWS access-key IDs, or GitHub tokens; it identified the development-only Compose defaults noted above. Current Compose requires local environment values.
+- `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors.
+- `dotnet test AccessDesk.slnx` (with `ACCESSDESK_SQLSERVER_CONNECTION` targeting `localhost\SQLEXPRESS`): 30 unit tests and 22 integration tests (including `SqlServerConcurrencyTests` and audit tamper detection) passed.
+- EF Core migration `AuditHashChainTokenVersionAndSoftDelete` applied cleanly to `localhost\SQLEXPRESS` (`AccessDeskDb`).
+- `frontend`: `npm run typecheck` and `npm run build` succeeded cleanly.
+- Playwright E2E workflow (`npm run test:e2e`) and screenshot capture (`npm run capture:screenshots`) verified against the live API and SQL Server Express.
