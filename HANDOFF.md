@@ -10,13 +10,13 @@
 - **DONE** — External IdP seam (`IExternalIdentityProvider` / `OidcSettings`) and `GET /api/auth/providers`.
 - **DONE** — Frontend UX upgrades: `AuditLogPage` hash-chain verification banner, `MyRequestsPage` filtering/sorting/stage stepper, `ApplicationsPage` SoD creation/soft-delete/flagged resolution queue, and updated Playwright E2E + screenshots.
 - **DONE** — Engineering docs: `README.md`, `docs/adr/0001..0006`, `docs/SECURITY_THREAT_MODEL.md`, `docs/RUNBOOK.md`, `docs/TESTING_STRATEGY.md`, `docs/ENGINEERING_REFERENCE.md`, `.github/CODEOWNERS`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
-- **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job.
+- **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job; GitHub Actions run `47009078931` passed all 3 jobs on `main`.
 - **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
-- **TODO** — Verify the latest GitHub Actions workflow run completes green on `main` after pushing the CI/frontend/docs commits, and optionally run `docker compose --profile observability up --build` on a Docker-enabled host.
+- **TODO** — Verify `docker compose --profile observability up --build` on a host with Docker installed.
 
 ## Next task
 
-Monitor `.github/workflows/ci.yml` on `main` (`gh run list --limit 5`) after the final push to confirm the SQL Server 2022 service container, vulnerability scan, frontend checks, and Playwright E2E jobs all pass green remotely; optionally verify `docker-compose.yml` on a host with Docker installed.
+Run `docker compose --profile observability up --build` on a Docker-enabled host to verify multi-container startup (`sqlserver`, `mailhog`, `api`, `frontend`, `prometheus`). Relevant files are `docker-compose.yml` and `docs/prometheus.yml`.
 
 ## Known issues and limitations
 
