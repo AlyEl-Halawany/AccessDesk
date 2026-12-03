@@ -26,7 +26,7 @@ test('employee request completes manager and owner approvals', async () => {
     );
     await page.getByRole('button', { name: 'Submit request' }).click();
     await page.getByRole('heading', { name: 'My requests' }).waitFor();
-    await page.getByText('PendingManager').waitFor();
+    await page.getByText('Manager review').waitFor();
 
     await login('Manager (Alice)');
     await page.goto(`${baseUrl}/approvals`);
