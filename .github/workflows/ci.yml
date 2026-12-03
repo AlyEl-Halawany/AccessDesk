@@ -127,3 +127,14 @@ jobs:
       - name: Run browser governance flow
         working-directory: frontend
         run: npm run test:e2e
+
+      - name: Capture refreshed UI screenshots
+        working-directory: frontend
+        run: npm run capture:screenshots
+
+      - name: Upload screenshot review artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: readme-screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: error
