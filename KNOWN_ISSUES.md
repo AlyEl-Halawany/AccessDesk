@@ -2,12 +2,12 @@
 
 1. **MailHog is not running locally.** Review campaign email dispatch logs `SocketException (10061)` for `localhost:1025`. Campaign records persist; use Docker Compose or configure a reachable SMTP server to test delivery.
 2. **Docker Compose is unverified.** Docker is not installed in this environment. SQL Server Express is installed and the API was verified against it independently.
-3. **GitHub metadata and latest CI status need authentication.** `gh auth status` reports the active GitHub token is invalid. Authenticate with `gh auth login -h github.com`, then verify Actions on `main` and set the description/topics.
+3. **GitHub repository metadata is incomplete.** The project description and topics are not set. The latest CI run (`47004842117`) passed; use `gh repo edit` after choosing the preferred description/topics.
 4. **Historical repository contains development-only Compose fallbacks.** The original `e04df7a` commit included a demo SQL SA password and demo JWT signing value. Current `docker-compose.yml` requires `MSSQL_SA_PASSWORD` and `JWT_SECRET` instead. These were public development placeholders, not production credentials; Git history was not rewritten.
 5. **Access JWT revocation is delayed until expiry.** Refresh-token revocation and leaver processing stop future refreshes, but existing stateless access JWTs remain valid until their short expiration.
 6. **Audit protection is tamper-evident, not immutable.** API/repository expose search and EF rejects tracked update/delete operations; SHA-256 chaining and `/api/audit-logs/verify` detect partial changes. A database administrator can still rewrite the entire chain; external immutable retention is not implemented.
 7. **Frontend bundle is large.** `npm run build` succeeds, with a Vite advisory that the minified JavaScript chunk exceeds 500 kB.
-8. **Production/negative security coverage is incomplete.** Most integration tests use EF InMemory. A SQL Server 2022 + Playwright workflow is configured in GitHub Actions but has not yet run for this continuation. Broad authorization attack cases and multi-instance behavior remain unverified.
+8. **Production/negative security coverage is incomplete.** Most integration tests use EF InMemory. The SQL Server 2022 + Playwright workflow passed in GitHub Actions run `47004842117`; broad authorization attack cases, populated legacy-row backfill, and multi-instance behavior remain unverified.
 9. **Multi-instance coordination is incomplete.** Audit sequence locking and token-revocation cache state are process-local; a distributed deployment needs shared coordination/storage and an outbox for reliable event delivery.
 
 ## Verified against SQL Server Express 2025 (2026-11-28)

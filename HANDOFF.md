@@ -20,13 +20,14 @@ Antigravity's latest committed baseline is `1f7175f feat(governance): add domain
 - `dotnet test AccessDesk.slnx --no-build --configuration Release --verbosity normal`: passed; 30 unit tests passed; 20 integration tests passed; one SQL Server concurrency test skipped because `ACCESSDESK_SQLSERVER_CONNECTION` was unset.
 - `cd frontend && npm run build`: passed; Vite reports its existing >500 kB chunk advisory.
 - `node --check frontend/e2e/governance-workflow.test.mjs`: passed. The browser test itself has not run locally because neither the SQL Server instance nor Docker is available in this session.
-- Screenshot recapture has not been performed in this continuation. Existing screenshots remain the previously verified UI captures; refresh them after the SQL-backed app can run or use the CI environment.
+- GitHub Actions run `47004842117` passed all three jobs: backend build/tests, frontend build, and SQL Server/browser governance. The SQL Server migration/startup and rowversion check ran; Playwright completed the request/manager/owner approval flow. The screenshot script regenerated all ten captures from the SQL-backed Development app, uploaded them as `readme-screenshots`, and the PNGs were reviewed and copied into `docs/screenshots/`.
+- The SQL workflow starts against a fresh database, so it verifies the migration/startup path but has not yet exercised hash backfill against a populated pre-chain legacy database.
 
 ## Current project boundaries
 
-- The API migrates a relational database at startup, seeds only in Development, and backfills legacy audit chain values before serving requests. Migration/backfill still needs a real SQL Server run in this continuation.
+- The API migrates a relational database at startup, seeds only in Development, and backfills legacy audit chain values before serving requests. The latest GitHub SQL Server job verified startup/migrations on a fresh SQL Server 2022 database; the populated legacy-row backfill scenario remains unverified.
 - Standard API integration tests use EF Core InMemory; they do not prove SQL transaction, constraint, or rowversion behavior.
-- CI is now configured for SQL Server and browser checks, but a successful fresh GitHub Actions run is outstanding.
+- CI's SQL Server, Playwright, screenshot capture/upload, backend, and frontend jobs passed on run `47004842117`.
 - Compose is unverified. The local environment recorded in this handoff has no usable Docker command and could not connect to `localhost\\SQLEXPRESS`.
 - Domain events use in-process MediatR dispatch after commit; there is no durable outbox. A crash after commit can lose downstream side effects.
 - Audit chaining detects partial edits/reordering but a database administrator can rewrite the full chain. Audit sequence locking and token-revocation cache state are process-local, so multi-instance use requires shared coordination/storage.
@@ -35,10 +36,9 @@ Antigravity's latest committed baseline is `1f7175f feat(governance): add domain
 
 ## Next steps
 
-1. Push the focused commits and inspect the new GitHub Actions result. Fix any SQL Server, startup, or Playwright failures before treating the new CI path as verified.
-2. When a real SQL Server is available, verify migration and legacy audit-chain backfill against a database containing pre-chain audit rows.
-3. Run `npm run capture:screenshots` against seeded Development API/Vite servers and review the updated PNGs before committing screenshot changes.
-4. Expand authorization-negative tests and establish shared token revocation/audit sequence coordination before considering multi-instance deployment.
+1. Verify audit hash backfill against a SQL Server database containing pre-chain legacy audit rows.
+2. Expand authorization-negative tests and establish shared token revocation/audit sequence coordination before considering multi-instance deployment.
+3. Add durable event delivery before relying on domain-event side effects in a production deployment.
 
 ## Repository map
 
