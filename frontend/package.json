@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "capture:screenshots": "node capture-screenshots.mjs"
+    "capture:screenshots": "node capture-screenshots.mjs",
+    "test:e2e": "node --test e2e/*.test.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.3.3",
