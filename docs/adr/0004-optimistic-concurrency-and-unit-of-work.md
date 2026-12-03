@@ -8,7 +8,7 @@ Two managers or owners approving/rejecting the same `AccessRequest` concurrently
 
 ## Decision
 1. **`AccessRequest.RowVersion`:** Configured as SQL Server `rowversion` (`IsRowVersion()`). Stale concurrent updates raise `DbUpdateConcurrencyException`, mapped by `GlobalExceptionMiddleware` to HTTP `409 Conflict` (`application/problem+json`).
-2. **`IUnitOfWork` (`EfUnitOfWork`):** Wraps multi-step state mutations, audit writes, and notifications inside an explicit EF Core transaction (when relational) and dispatches collected `IDomainEvent`s via MediatR after commit.
+2. **`IUnitOfWork` (`EfUnitOfWork`):** Wraps multi-step state mutations and audit writes inside an explicit EF Core transaction (when relational) and dispatches collected `IDomainEvent`s through the Application dispatcher only after commit. Domain event types do not depend on MediatR.
 
 ## Consequences
 - **Positive:** Prevents silent lost updates without pessimistic database row locks, and keeps audit records consistent with entity transitions.

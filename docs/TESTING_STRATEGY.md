@@ -1,25 +1,29 @@
 # Testing Strategy
 
-AccessDesk uses a four-tier automated test pyramid so domain invariants, API security boundaries, relational concurrency, and browser workflows are all verified continuously.
+AccessDesk tests domain rules, the API pipeline, selected SQL Server behavior, and one browser workflow. The provider and runtime used by each test tier matter: EF Core InMemory tests do not prove relational SQL behavior.
 
-## 1. Unit Tests (`tests/AccessDesk.UnitTests`)
-- **Scope:** Pure domain state machine (`AccessRequest`, `ApplicationUser`, `AuditLog.ComputeHash`), FluentValidation rules, SoD conflict evaluation, and MediatR command handlers with mocked repositories and `IUnitOfWork`.
-- **Speed & Isolation:** Zero database or network dependencies; runs in ~2 seconds.
+## Unit tests
 
-## 2. API & Security Integration Tests (`tests/AccessDesk.IntegrationTests`)
-- **Scope:** Full ASP.NET Core HTTP pipeline via `WebApplicationFactory<Program>` backed by isolated EF Core `InMemoryDatabase` per fixture.
-- **Coverage:**
-  - Multi-stage workflow (`Submit → Manager Approve → Owner Approve → Audit Log`)
-  - Horizontal & vertical privilege escalation (`401`/`403` boundaries, IDOR prevention)
-  - Self-approval rejection & unauthorized manager/owner rejection
-  - Immediate JWT revocation on `Leaver` (`TokenVersion` invalidation returns `401`)
-  - Refresh token SHA-256 hashing, rotation, and reuse-detection incident response
-  - Append-only `AuditLog` enforcement + SHA-256 hash-chain tamper detection (modification and deletion)
-  - Security headers, `ProblemDetails` error contracts, health endpoints (`/health/live`, `/health/ready`), and Prometheus `/metrics`
+`tests/AccessDesk.UnitTests` exercises domain transitions, audit hash calculation, validators, SoD rules, and application handlers with mocked dependencies. Run with `dotnet test tests/AccessDesk.UnitTests/AccessDesk.UnitTests.csproj`.
 
-## 3. Relational SQL Server Concurrency Tests (`SqlServerConcurrencyTests`)
-- **Scope:** Real SQL Server `rowversion` optimistic concurrency verification (`DbUpdateConcurrencyException` on simultaneous manager approvals).
-- **Execution:** Opt-in via `ACCESSDESK_SQLSERVER_CONNECTION` locally and executed automatically in GitHub Actions against a SQL Server 2022 service container.
+## API integration tests
 
-## 4. End-to-End Browser Tests (`frontend/e2e/`)
-- **Scope:** Playwright Chromium tests verifying real login, request submission, multi-stage approvals, audit log verification, and JML flows against the running SPA + API.
+`tests/AccessDesk.IntegrationTests` uses `WebApplicationFactory<Program>` and EF Core InMemory to exercise HTTP routes, authorization, security middleware, request workflows, audit behavior, and observability endpoints. These tests do not verify SQL constraints, transactions, or rowversion behavior.
+
+Run with `dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj`.
+
+## SQL Server test
+
+`SqlServerConcurrencyTests` verifies that a stale approval save raises `DbUpdateConcurrencyException` using SQL Server `rowversion`. It is opt-in locally through `ACCESSDESK_SQLSERVER_CONNECTION`. The `governance-e2e` GitHub Actions job provisions SQL Server 2022, starts the API so migrations and Development seed data are applied, then runs this test against that database.
+
+## Browser end-to-end test
+
+`frontend/e2e/governance-workflow.test.mjs` uses Playwright Chromium against the running Vite SPA and SQL-backed API. It signs in as the seeded employee, submits a request, completes manager and application-owner approvals, and checks the resulting grant in the employee's access page. Run it with `cd frontend && npm ci && npx playwright install chromium && npm run test:e2e` while the API and Vite development server are running. The GitHub Actions `governance-e2e` job provisions SQL Server and runs this flow.
+
+## Screenshot capture
+
+`frontend/capture-screenshots.mjs` captures the UI for the README; it is a visual capture utility, not an assertion-based test. It requires the Development API and Vite app with seeded demo accounts. Compose remains unverified in the current development environment.
+
+## CI boundaries
+
+The `backend` job builds the solution and runs unit plus InMemory-backed integration tests. The `frontend` job runs the TypeScript/Vite production build. The separate `governance-e2e` job exercises SQL Server rowversion and the browser workflow. A passing CI run proves behavior only for these test paths; it does not establish production deployment readiness, multi-instance consistency, or comprehensive authorization coverage.

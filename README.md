@@ -66,7 +66,7 @@ Role boundaries: **Employee** requests and views own access; **Manager** and **A
 - **SoD** prevents conflicting access combinations, such as administering payroll and independently auditing financial records.
 - **JML** models employee joiner, mover, and leaver changes; a leaver loses active grants and refresh sessions.
 - **Access certification** asks reviewers to confirm or revoke active entitlements on a campaign schedule.
-- **Auditability** makes security actions searchable. App paths reject ordinary audit edits/deletes, but database administrators remain trusted operators.
+- **Auditability** makes security actions searchable and SHA-256 hash chained. App paths reject ordinary audit edits/deletes; database administrators can still rewrite a complete chain.
 
 ## Screenshots
 
@@ -115,7 +115,7 @@ erDiagram
   Application ||--o{ SodConflict : second_application
 ```
 
-`AccessRequest` stores the requested level, justification, duration, status, approvers/timestamps, and SQL Server `rowversion`. `RefreshToken` stores a SHA-256 digest, never the raw bearer token. Audit writes are append-only through the application path; a database administrator can still alter rows directly.
+`AccessRequest` stores the requested level, justification, duration, status, approvers/timestamps, and SQL Server `rowversion`. `RefreshToken` stores a SHA-256 digest, never the raw bearer token. Audit records chain each SHA-256 hash to its predecessor. This detects partial edits and row reordering; an administrator with direct database access could recompute the full chain.
 
 ## Authentication and approval flow
 
@@ -141,7 +141,7 @@ A blocking SoD rule rejects the submission. A nonblocking rule flags it for Secu
 
 ## Audit and concurrency
 
-Audit search is restricted to SecurityAdmin. The repository exposes add/search, the API exposes GET only, and `AccessDeskDbContext` rejects tracked updates/deletes; integration tests cover both paths. This is not immutable storage or cryptographic tamper evidence.
+Audit search and chain verification are restricted to SecurityAdmin. The repository exposes add/search, the API exposes GET only, and `AccessDeskDbContext` rejects tracked updates/deletes. Hash chaining detects tampering, but is not immutable storage against a privileged database operator. The sequence allocation lock is process-local.
 
 SQL Server generates a new `rowversion` for each access-request update. A stale concurrent approval produces HTTP 409 ProblemDetails. An opt-in SQL Server test verifies the second update fails.
 
@@ -150,8 +150,8 @@ SQL Server generates a new `rowversion` for each access-request update. A stale 
 - **Backend:** ASP.NET Core / .NET 10, C# (nullable enabled), EF Core 10.0.13, SQL Server, ASP.NET Core Identity.
 - **Application:** MediatR 12.4.1, FluentValidation 11.11, Serilog, JWT bearer, MailKit 5.
 - **Frontend:** React 19, TypeScript 7, Vite 8, React Router 7, TanStack Query 5, Tailwind 4, Recharts 3, Lucide icons.
-- **Tests:** xUnit 2, Moq, FluentAssertions, WebApplicationFactory, EF InMemory; opt-in SQL Server concurrency test.
-- **Tooling:** local `dotnet-ef` 10.0.13, Docker Compose, GitHub Actions (.NET 10, Node 22), Playwright screenshot capture.
+- **Tests:** xUnit 2, Moq, FluentAssertions, WebApplicationFactory, EF InMemory, SQL Server rowversion test, and Playwright browser flow.
+- **Tooling:** local `dotnet-ef` 10.0.13, Docker Compose (unverified), GitHub Actions (.NET 10, Node 22), Playwright screenshots and E2E.
 
 ## Local setup
 
@@ -237,12 +237,21 @@ $env:ACCESSDESK_SQLSERVER_CONNECTION = "Server=localhost\SQLEXPRESS;Database=Acc
 dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj
 ```
 
+The Playwright governance flow requires a running Development API and Vite server, plus Chromium:
+
+```bash
+cd frontend && npm ci && npx playwright install chromium && npm run test:e2e
+```
+
+GitHub Actions is configured to provision SQL Server 2022, run the rowversion test, and exercise this browser flow. Verify the latest run before treating that new job as a passing check.
+
 ## Design decisions and tradeoffs
 
 - **Clean Architecture:** isolates business rules and makes provider swaps/test doubles possible; it adds project and mapping boundaries.
 - **MediatR:** makes use cases and validation explicit; it adds indirection, so simple reads remain direct.
 - **Refresh-token rotation:** limits replay and enables revocation; an already-issued access JWT remains valid until expiry.
-- **Append-only audit path:** repository/controller/EF controls prevent ordinary app mutation; a database administrator can still edit rows without immutable external storage.
+- **Hash-chained audit:** app controls prevent ordinary mutation and the SHA-256 chain detects partial changes; a privileged database operator can still rewrite the complete chain.
+- **Domain events:** events are dispatched in-process after commit; there is no transactional outbox, so a crash can lose side effects.
 - **Rowversion:** detects stale approvals without long-held locks; a conflicting client must reload and retry.
 
 ## Security considerations and future improvements
@@ -251,7 +260,7 @@ This is a learning project, not a production deployment. Production use would ne
 
 Access JWTs are stateless and remain usable until their short expiry even after refresh-token revocation or leaver processing.
 
-Future work: OIDC/Entra sign-in, durable expiry scheduling and delivery retries, SQL integration tests in CI, browser end-to-end tests in CI, tenant-aware administration, and immutable external audit retention.
+Next engineering steps: verify the SQL Server and browser workflow on GitHub Actions; add broader negative authorization coverage; add durable event delivery and distributed revocation/audit sequencing before multi-instance use; integrate external identity, tenant-aware administration, and immutable external audit retention.
 
 ## Repository map
 
@@ -265,7 +274,11 @@ Future work: OIDC/Entra sign-in, durable expiry scheduling and delivery retries,
 | `frontend/` | React SPA |
 | `frontend/capture-screenshots.mjs` | Playwright captures for README images |
 | `docs/screenshots/` | Login, dashboard, request, manager/owner approvals, access, apps/SoD, audit, JML, reviews |
-| `.github/workflows/ci.yml` | Backend build/tests and frontend production build |
+| `.github/workflows/ci.yml` | Backend/frontend build, InMemory API tests, SQL Server rowversion check, and Playwright browser workflow |
+| `docs/TESTING_STRATEGY.md` | Test tiers, exact commands, and CI boundaries |
+| `docs/adr/` | Architecture decision records |
+| `docs/SECURITY_THREAT_MODEL.md` | STRIDE review and residual risks |
+| `docs/RUNBOOK.md` | Local operations and failure response |
 | `HANDOFF.md` | Session status, verification, and known blockers |
 
-Additional notes: [`DEVLOG.md`](DEVLOG.md), [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [`INTERVIEW_NOTES.md`](INTERVIEW_NOTES.md), [`AGENTS.md`](AGENTS.md).
+Additional engineering notes: [`DEVLOG.md`](DEVLOG.md), [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [Engineering Overview](docs/ENGINEERING_OVERVIEW.md), [`AGENTS.md`](AGENTS.md).
