@@ -100,7 +100,10 @@ public class AuditLog : BaseEntity
 
     public string ComputeHash()
     {
-        var ts = Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        var utcTimestamp = Timestamp.Kind == DateTimeKind.Local
+            ? Timestamp.ToUniversalTime()
+            : DateTime.SpecifyKind(Timestamp, DateTimeKind.Utc);
+        var ts = utcTimestamp.ToString("O", CultureInfo.InvariantCulture);
         var canonical = string.Join("|",
             SequenceNumber.ToString(CultureInfo.InvariantCulture),
             ts,
