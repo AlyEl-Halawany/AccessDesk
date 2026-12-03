@@ -1,5 +1,6 @@
-using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Interfaces;
 
@@ -12,40 +13,63 @@ namespace AccessDesk.Infrastructure.Persistence;
 public class EfUnitOfWork : IUnitOfWork
 {
     private readonly AccessDeskDbContext _db;
-    private readonly IPublisher _publisher;
+    private readonly IDomainEventDispatcher _domainEventDispatcher;
+    private bool _deferDomainEventDispatch;
 
-    public EfUnitOfWork(AccessDeskDbContext db, IPublisher publisher)
+    public EfUnitOfWork(AccessDeskDbContext db, IDomainEventDispatcher domainEventDispatcher)
     {
         _db = db;
-        _publisher = publisher;
+        _domainEventDispatcher = domainEventDispatcher;
     }
 
     public async Task<int> SaveChangesAsync(CancellationToken ct = default)
     {
         var result = await _db.SaveChangesAsync(ct);
-        await DispatchDomainEventsAsync(ct);
+        if (!_deferDomainEventDispatch)
+            await DispatchDomainEventsAsync(ct);
         return result;
     }
 
     public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct = default)
     {
-        if (!_db.Database.IsRelational() || _db.Database.CurrentTransaction is not null)
+        if (_deferDomainEventDispatch)
         {
             await operation(ct);
-            await DispatchDomainEventsAsync(ct);
             return;
         }
 
-        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        if (_db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("Transactions must be owned by the Unit of Work.");
+
+        IDbContextTransaction? transaction = null;
+        _deferDomainEventDispatch = true;
         try
         {
+            if (_db.Database.IsRelational())
+                transaction = await _db.Database.BeginTransactionAsync(ct);
+
             await operation(ct);
-            await transaction.CommitAsync(ct);
+
+            if (transaction is not null)
+                await transaction.CommitAsync(ct);
         }
         catch
         {
-            await transaction.RollbackAsync(ct);
+            if (transaction is not null)
+                await transaction.RollbackAsync(ct);
             throw;
+        }
+        finally
+        {
+            try
+            {
+                if (transaction is not null)
+                    await transaction.DisposeAsync();
+            }
+            finally
+            {
+                _deferDomainEventDispatch = false;
+            }
         }
 
         await DispatchDomainEventsAsync(ct);
@@ -72,7 +96,7 @@ public class EfUnitOfWork : IUnitOfWork
                 aggregate.ClearDomainEvents();
 
             foreach (var domainEvent in events)
-                await _publisher.Publish(domainEvent, ct);
+                await _domainEventDispatcher.DispatchAsync(domainEvent, ct);
         }
     }
 }

@@ -19,7 +19,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
     private readonly IAuditLogRepository _auditLogs;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
-    private readonly IPublisher _publisher;
+    private readonly IDomainEventDispatcher _domainEventDispatcher;
     private readonly ILogger<SubmitAccessRequestHandler> _logger;
 
     public SubmitAccessRequestHandler(
@@ -29,7 +29,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         IAuditLogRepository auditLogs,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
-        IPublisher publisher,
+        IDomainEventDispatcher domainEventDispatcher,
         ILogger<SubmitAccessRequestHandler> logger)
     {
         _requests = requests;
@@ -38,7 +38,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         _auditLogs = auditLogs;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
-        _publisher = publisher;
+        _domainEventDispatcher = domainEventDispatcher;
         _logger = logger;
     }
 
@@ -70,7 +70,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
                 await _unitOfWork.SaveChangesAsync(token);
             }, ct);
 
-            await _publisher.Publish(new SodConflictDetectedEvent(
+            await _domainEventDispatcher.DispatchAsync(new SodConflictDetectedEvent(
                 0, cmd.RequesterId, cmd.ApplicationId, cmd.RequestedLevel, true, conflictNames, DateTime.UtcNow), ct);
 
             return new SubmitAccessRequestResult(false, null,

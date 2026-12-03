@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using AccessDesk.Application.AccessRequests.Commands;
+using AccessDesk.Application.Common.Events;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -21,7 +22,7 @@ public class SubmitAccessRequestHandlerTests
     private readonly Mock<IAuditLogRepository> _auditLogs = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICorrelationContext> _correlation = new();
-    private readonly Mock<IPublisher> _publisher = new();
+    private readonly Mock<IDomainEventDispatcher> _domainEventDispatcher = new();
 
     public SubmitAccessRequestHandlerTests()
     {
@@ -38,7 +39,7 @@ public class SubmitAccessRequestHandlerTests
         _auditLogs.Object,
         _unitOfWork.Object,
         _correlation.Object,
-        _publisher.Object,
+        _domainEventDispatcher.Object,
         NullLogger<SubmitAccessRequestHandler>.Instance);
 
     [Fact]
@@ -79,7 +80,7 @@ public class SubmitAccessRequestHandlerTests
         _auditLogs.Verify(a => a.AddAsync(
             It.Is<AuditLog>(l => l.Action == AuditActions.RequestBlockedBySoD && l.Outcome == AuditOutcomes.Blocked),
             It.IsAny<CancellationToken>()), Times.Once);
-        _publisher.Verify(p => p.Publish(It.IsAny<SodConflictDetectedEvent>(), It.IsAny<CancellationToken>()), Times.Once);
+        _domainEventDispatcher.Verify(p => p.DispatchAsync(It.IsAny<SodConflictDetectedEvent>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
