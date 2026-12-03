@@ -125,9 +125,9 @@ jobs:
           cat /tmp/accessdesk-vite.log
           exit 1
 
-      - name: Capture refreshed UI screenshots
+      - name: Run browser governance flow
         working-directory: frontend
-        run: npm run capture:screenshots
+        run: npm run test:e2e
 
       - name: Restart API to reset in-memory login limiter
         run: |
@@ -145,9 +145,9 @@ jobs:
           cat /tmp/accessdesk-api.log
           exit 1
 
-      - name: Run browser governance flow
+      - name: Capture refreshed UI screenshots
         working-directory: frontend
-        run: npm run test:e2e
+        run: npm run capture:screenshots
 
       - name: Upload screenshot review artifact
         uses: actions/upload-artifact@v4
