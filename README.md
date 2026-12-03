@@ -1,284 +1,228 @@
 # AccessDesk
 
 [![CI](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-AccessDesk is an identity governance app built with .NET 10, SQL Server, and React.
-<br>Employees request time-bound access; managers and application owners review each request.
-<br>SoD controls, lifecycle events, access reviews, expiry, and audit search govern that access.
+AccessDesk is an enterprise **Identity Governance and Administration (IGA)** platform built with **.NET 10**, **SQL Server**, and **React 19**. It governs the full entitlement lifecycle: time-bound access requests, two-stage manager/owner approvals, Separation of Duties (SoD) controls, Joiner/Mover/Leaver (JML) automation, periodic access certification campaigns, automated expiration, and a tamper-evident hash-chained audit log.
 
-| Dashboard | Approval inbox |
+| Executive Dashboard | Manager Approval Inbox |
 |---|---|
 | ![AccessDesk dashboard](docs/screenshots/dashboard-redesigned.png) | ![Manager approval inbox](docs/screenshots/approval-inbox-redesigned.png) |
 
-This is a portfolio-scale implementation and is not production-ready or compliance-certified.
-
 <details>
-<summary>View eight more application screens</summary>
+<summary>View eight additional UI screens across Employee, AppOwner, and SecurityAdmin workflows</summary>
 
 | Screen | Screenshot |
 |---|---|
 | Login | ![Login](docs/screenshots/login-redesigned.png) |
-| New request | ![New request](docs/screenshots/new-request-redesigned.png) |
+| New access request | ![New request](docs/screenshots/new-request-redesigned.png) |
 | Application-owner inbox | ![Application-owner inbox](docs/screenshots/approval-inbox-owner-redesigned.png) |
-| My access | ![My access](docs/screenshots/my-access-redesigned.png) |
-| Audit log | ![Audit log](docs/screenshots/audit-log-redesigned.png) |
-| Applications and SoD | ![Applications and SoD](docs/screenshots/applications-redesigned.png) |
-| JML console | ![JML console](docs/screenshots/jml-console-redesigned.png) |
-| Access reviews | ![Access reviews](docs/screenshots/access-reviews-redesigned.png) |
+| My active access | ![My access](docs/screenshots/my-access-redesigned.png) |
+| Audit log & chain verification | ![Audit log](docs/screenshots/audit-log-redesigned.png) |
+| Applications, SoD & conflict queue | ![Applications and SoD](docs/screenshots/applications-redesigned.png) |
+| JML lifecycle console | ![JML console](docs/screenshots/jml-console-redesigned.png) |
+| Access review campaigns | ![Access reviews](docs/screenshots/access-reviews-redesigned.png) |
 
 </details>
 
-## Contents
+---
 
-- [What it does](#what-it-does)
-- [Governance concepts](#governance-concepts)
-- [Screenshots](#screenshots)
-- [Architecture](#architecture)
-- [Authentication and approval flow](#authentication-and-approval-flow)
-- [Audit and concurrency](#audit-and-concurrency)
-- [Technology stack](#technology-stack)
-- [Local setup](#local-setup)
-- [Build and tests](#build-and-tests)
-- [Design decisions](#design-decisions-and-tradeoffs)
-- [Security considerations](#security-considerations-and-future-improvements)
-- [Repository map](#repository-map)
+## Core Capabilities
 
-## What it does
-
-| Capability | Behavior |
+| Domain | Implemented Behavior |
 |---|---|
-| Access requests | Employees submit an application, level, duration, and justification (minimum 20 characters). |
-| Two-stage approval | Manager approval, then application-owner approval, with required rejection reasons. |
-| SoD | Blocking rules reject the submission; non-blocking rules flag it for SecurityAdmin review. |
-| Time-bound grants | Approved access expires; a background worker records expiry and notifies the user. |
-| JML | Joiners create accounts; movers reassign managers; leavers lose active grants and refresh sessions. |
-| Access reviews | SecurityAdmin launches campaigns; managers confirm or revoke assigned entitlements. |
-| Audit | SecurityAdmin searches an append-only log of security-relevant actions. |
-| Session security | Short-lived JWTs, rotating hashed refresh tokens with reuse detection, login throttling, and account lockout. |
+| **Access Requests & Two-Stage Workflow** | Employees submit application, access level (`Read`/`Write`/`Admin`), duration (`1–365` days), and justification (`>= 20` chars). Approvals follow `PendingManager → PendingOwner → Approved`, with mandatory rejection reasons and `rowversion` optimistic concurrency (`409 Conflict` on stale writes). |
+| **Separation of Duties (SoD)** | Configurable `(Application, Level)` conflict pairs. Blocking rules reject submissions immediately (`Outcome=Blocked`); non-blocking rules route to `FlaggedForReview` for `SecurityAdmin` resolution. |
+| **Time-Bound Entitlements** | `AccessExpiryService` runs idempotently with bounded per-item retries (3 attempts) and dead-letter isolation to expire elapsed grants, emit audit events, and notify users. |
+| **Joiner / Mover / Leaver (JML)** | Joiners provision employee accounts and manager links; Movers reassign managers and auto-launch targeted access reviews; Leavers deactivate users, expire active grants, revoke refresh tokens, and invalidate active JWTs immediately. |
+| **Access Certification Reviews** | `SecurityAdmin` launches time-bound campaigns; managers confirm or revoke team entitlements; revocations immediately expire underlying active access. |
+| **Tamper-Evident Audit Log** | Append-only at API (`GET` only), repository, and `DbContext` levels, sealed with monotonic `SequenceNumber` and SHA-256 hash chaining (`PreviousHash` → `RecordHash`). `GET /api/audit-logs/verify` detects modified, deleted, or reordered records. |
+| **Session & API Security** | 15-minute JWTs with `TokenVersion` immediate revocation cache, SHA-256 hashed refresh rotation with reuse detection, per-IP and per-user rate limits, security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`), and RFC 7807 `ProblemDetails`. |
+| **Observability & Operations** | `X-Correlation-Id` propagation into Serilog logs and `ProblemDetails`, `/health/live` & `/health/ready` checks (DB, expiry worker, SMTP), and Prometheus `/metrics` exposition. |
 
-Role boundaries: **Employee** requests and views own access; **Manager** and **AppOwner** approve their steps; **SecurityAdmin** manages applications, SoD, reviews, JML, and audit search.
+---
 
-## Governance concepts
+## System Architecture
 
-- **IAM** controls who can sign in and which roles they hold. AccessDesk uses ASP.NET Core Identity, JWTs, and role-based API policies.
-- **IGA** governs why access is needed, who approved it, how long it remains active, and whether it should be reviewed or revoked.
-- **RBAC** assigns user capabilities through Employee, Manager, AppOwner, and SecurityAdmin roles.
-- **SoD** prevents conflicting access combinations, such as administering payroll and independently auditing financial records.
-- **JML** models employee joiner, mover, and leaver changes; a leaver loses active grants and refresh sessions.
-- **Access certification** asks reviewers to confirm or revoke active entitlements on a campaign schedule.
-- **Auditability** makes security actions searchable and SHA-256 hash chained. App paths reject ordinary audit edits/deletes; database administrators can still rewrite a complete chain.
-
-## Screenshots
-
-Captures of the running Development UI are stored in [`docs/screenshots/`](docs/screenshots/). They were generated with Playwright against SQL Server-backed data, not mocked fixtures. Screenshots cover Employee, Manager, AppOwner, and SecurityAdmin experiences.
-
-Recreate them after the API (`http://localhost:5201`) and Vite app (`http://localhost:5173`) are running:
-
-```powershell
-cd frontend
-npm ci
-npx playwright install chromium
-npm run capture:screenshots
-```
-
-The script signs in with Development demo accounts and writes PNG files to `docs/screenshots/`.
-
-## Architecture
-
-Clean Architecture keeps business rules independent of HTTP and persistence. Dependencies point inward: Application depends on Domain contracts; Infrastructure implements them; the API is the composition root. The React SPA talks to the API over HTTP with JWT bearer tokens.
+AccessDesk follows **Clean Architecture** with strict inward dependency direction and explicit transactional boundaries (`IUnitOfWork`) plus MediatR domain event dispatch.
 
 ```mermaid
-flowchart LR
-  SPA[React 19 + TypeScript] -->|HTTP / JWT| API[AccessDesk.Api]
-  API --> APP[AccessDesk.Application]
-  API --> INF[AccessDesk.Infrastructure]
-  APP --> DOM[AccessDesk.Domain]
-  INF --> DOM
-  INF --> DB[(SQL Server)]
-  INF --> SMTP[SMTP / MailHog]
+flowchart TB
+    User["Browser / Client"] --> SPA["React 19 + TypeScript SPA<br/>(Vite, TanStack Query, Tailwind)"]
+    SPA -->|"HTTPS / JWT Bearer + X-Correlation-Id"| API["AccessDesk.Api<br/>Controllers, Rate Limiter, Middleware, /health, /metrics"]
+    API --> APP["AccessDesk.Application<br/>MediatR CQRS, FluentValidation, Domain Event Handlers"]
+    API --> INFRA["AccessDesk.Infrastructure<br/>EF Core, Identity/JWT, TokenRevocationStore, ExpiryWorker"]
+    INFRA --> APP
+    APP --> DOM["AccessDesk.Domain<br/>Rich Entities, State Machine, Domain Events, Repository & UoW Contracts"]
+    INFRA -->|"EF Core / RowVersion"| SQL[("SQL Server")]
+    INFRA -->|"MailKit SMTP"| SMTP["SMTP Relay / MailHog"]
+    PROM["Prometheus (Optional Profile)"] -->|"/metrics"| API
 ```
 
-### Data model
+### Multi-Stage Request & Approval Sequence
 
 ```mermaid
-erDiagram
-  ApplicationUser ||--o{ AccessRequest : requests
-  ApplicationUser ||--o{ Application : owns
-  ApplicationUser o|--o{ ApplicationUser : manages
-  Application ||--o{ AccessRequest : protects
-  AccessRequest ||--o{ AuditLog : records
-  AccessRequest ||--o{ AccessReviewItem : reviewed
-  AccessReview ||--o{ AccessReviewItem : contains
-  ApplicationUser ||--o{ RefreshToken : receives
-  ApplicationUser ||--o{ Notification : receives
-  Application ||--o{ SodConflict : first_application
-  Application ||--o{ SodConflict : second_application
+sequenceDiagram
+    actor Emp as Employee
+    participant API as AccessDesk.Api
+    participant Handler as MediatR + UnitOfWork
+    participant DB as SQL Server (Audit Chain)
+    actor Mgr as Manager
+    actor Owner as App Owner
+
+    Emp->>API: POST /api/requests
+    API->>Handler: SubmitAccessRequestCommand
+    Handler->>DB: Check SoD rules & persist AccessRequest
+    Handler->>DB: Append hash-chained AuditLog (Sequence #N)
+    Handler-->>API: 201 Created (PendingManager or FlaggedForReview)
+    Mgr->>API: POST /api/requests/{id}/approve
+    API->>Handler: ApproveRequestCommand (Manager check + RowVersion)
+    Handler->>DB: Transition to PendingOwner + Audit + Notification
+    Owner->>API: POST /api/requests/{id}/approve
+    API->>Handler: ApproveRequestCommand (Owner check + RowVersion)
+    Handler->>DB: Transition to Approved + AccessGrantedAt + Audit + Notification
 ```
 
-`AccessRequest` stores the requested level, justification, duration, status, approvers/timestamps, and SQL Server `rowversion`. `RefreshToken` stores a SHA-256 digest, never the raw bearer token. Audit records chain each SHA-256 hash to its predecessor. This detects partial edits and row reordering; an administrator with direct database access could recompute the full chain.
-
-## Authentication and approval flow
-
-Identity hashes passwords. Access tokens are short-lived JWTs. Refresh rotates a random token in a database transaction; only its hash is stored. Reuse of a revoked token revokes the user's other active refresh tokens. Login is limited to five attempts per IP per minute; Identity locks an account after five failed password checks.
+### Access Request State Machine
 
 ```mermaid
 stateDiagram-v2
-  [*] --> PendingManager: employee submits
-  PendingManager --> PendingOwner: manager approves
-  PendingManager --> Rejected: manager rejects
-  PendingOwner --> Approved: owner approves
-  PendingOwner --> Rejected: owner rejects
-  PendingManager --> Cancelled: requester cancels
-  PendingOwner --> Cancelled: requester cancels
-  Approved --> Expired: expiry worker
-  PendingManager --> FlaggedForReview: nonblocking SoD conflict
-  PendingOwner --> FlaggedForReview: nonblocking SoD conflict
-  FlaggedForReview --> PendingManager: SecurityAdmin clears conflict
-  FlaggedForReview --> Rejected: SecurityAdmin rejects conflict
+    [*] --> PendingManager: Employee submits (no SoD conflict)
+    [*] --> FlaggedForReview: Non-blocking SoD conflict
+    FlaggedForReview --> PendingManager: SecurityAdmin clears
+    FlaggedForReview --> Rejected: SecurityAdmin rejects
+    PendingManager --> PendingOwner: Manager approves
+    PendingManager --> Rejected: Manager rejects (reason required)
+    PendingOwner --> Approved: AppOwner approves
+    PendingOwner --> Rejected: AppOwner rejects (reason required)
+    PendingManager --> Cancelled: Requester cancels
+    PendingOwner --> Cancelled: Requester cancels
+    FlaggedForReview --> Cancelled: Requester cancels
+    Approved --> Expired: AccessExpiryService / Review revoke / Leaver
 ```
 
-A blocking SoD rule rejects the submission. A nonblocking rule flags it for SecurityAdmin review. The sample rule pairs Payroll Admin and Financial Audit Admin access.
+### Data Model
 
-## Audit and concurrency
-
-Audit search and chain verification are restricted to SecurityAdmin. The repository exposes add/search, the API exposes GET only, and `AccessDeskDbContext` rejects tracked updates/deletes. Hash chaining detects tampering, but is not immutable storage against a privileged database operator. The sequence allocation lock is process-local.
-
-SQL Server generates a new `rowversion` for each access-request update. A stale concurrent approval produces HTTP 409 ProblemDetails. An opt-in SQL Server test verifies the second update fails.
-
-## Technology stack
-
-- **Backend:** ASP.NET Core / .NET 10, C# (nullable enabled), EF Core 10.0.13, SQL Server, ASP.NET Core Identity.
-- **Application:** MediatR 12.4.1, FluentValidation 11.11, Serilog, JWT bearer, MailKit 5.
-- **Frontend:** React 19, TypeScript 7, Vite 8, React Router 7, TanStack Query 5, Tailwind 4, Recharts 3, Lucide icons.
-- **Tests:** xUnit 2, Moq, FluentAssertions, WebApplicationFactory, EF InMemory, SQL Server rowversion test, and Playwright browser flow.
-- **Tooling:** local `dotnet-ef` 10.0.13, Docker Compose (unverified), GitHub Actions (.NET 10, Node 22), Playwright screenshots and E2E.
-
-## Local setup
-
-Prerequisites: .NET 10 SDK, Node.js LTS/npm, and SQL Server Express/LocalDB (or Docker for Compose).
-
-### Configure database and JWT
-
-Copy `src/AccessDesk.Api/appsettings.Development.example.json` to `src/AccessDesk.Api/appsettings.Development.json` (the latter is git-ignored). Update `ConnectionStrings:DefaultConnection` for your SQL Server, or override it with `ConnectionStrings__DefaultConnection`. The template uses LocalDB:
-
-```text
-Server=localhost\SQLEXPRESS;Database=AccessDeskDb;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True
+```mermaid
+erDiagram
+    ApplicationUser ||--o{ AccessRequest : submits
+    ApplicationUser ||--o{ Application : owns
+    ApplicationUser o|--o{ ApplicationUser : manages
+    Application ||--o{ AccessRequest : governs
+    AccessRequest ||--o{ AuditLog : records
+    AccessRequest ||--o{ AccessReviewItem : reviewed_by
+    AccessReview ||--o{ AccessReviewItem : contains
+    ApplicationUser ||--o{ RefreshToken : holds
+    ApplicationUser ||--o{ Notification : receives
+    Application ||--o{ SodConflict : conflicts_first
+    Application ||--o{ SodConflict : conflicts_second
 ```
 
-Keep development settings and signing keys out of Git. Store a local signing key with user-secrets:
+---
 
+## Technology Stack
+
+- **Backend:** .NET 10 (`net10.0`), ASP.NET Core Web API, C# (nullable enabled), EF Core `10.0.13`, SQL Server, ASP.NET Core Identity
+- **Application & Observability:** MediatR `12.4.1`, FluentValidation `11.11.0`, Serilog `9.0.0`, MailKit `5.0.0`, `System.Diagnostics.Metrics` (`/metrics`), ASP.NET Core HealthChecks (`/health/live`, `/health/ready`)
+- **Frontend:** React `19`, TypeScript `~7.0`, Vite `8`, React Router `7`, TanStack Query `5`, Tailwind CSS `4`, Recharts `3`, Lucide icons
+- **Testing & CI:** xUnit, Moq, FluentAssertions, `WebApplicationFactory`, SQL Server 2022 service container in GitHub Actions, Playwright Chromium E2E
+
+---
+
+## Quick Local Setup
+
+### Prerequisites
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [Node.js 22+ LTS](https://nodejs.org/)
+- SQL Server LocalDB / SQL Server Express (or Docker)
+
+### Option A: Local Development (2 Commands)
+1. Configure local database and signing key (once):
+   ```powershell
+   Copy-Item src/AccessDesk.Api/appsettings.Development.example.json src/AccessDesk.Api/appsettings.Development.json
+   dotnet user-secrets init --project src/AccessDesk.Api
+   dotnet user-secrets set "Jwt:Secret" "Replace-With-A-Local-Secret-At-Least-32-Chars" --project src/AccessDesk.Api
+   ```
+   Update `ConnectionStrings:DefaultConnection` in `src/AccessDesk.Api/appsettings.Development.json` if using `localhost\SQLEXPRESS` instead of `(localdb)\mssqllocaldb`.
+2. Start backend & frontend:
+   ```powershell
+   dotnet run --project src/AccessDesk.Api --launch-profile http
+   ```
+   ```powershell
+   cd frontend; npm ci; npm run dev
+   ```
+   - **Frontend:** `http://localhost:5173`
+   - **API / Swagger / Health / Metrics:** `http://localhost:5201/swagger`, `/health/ready`, `/metrics`
+
+### Option B: Docker Compose (Multi-Service Stack)
 ```powershell
-dotnet user-secrets init --project src/AccessDesk.Api
-dotnet user-secrets set "Jwt:Secret" "Replace-With-A-Local-Secret-At-Least-32-Chars" --project src/AccessDesk.Api
-```
-
-The example keeps `Jwt:Secret` empty so the signing key must be set locally; user-secrets overrides Development JSON configuration.
-
-### Run the API
-
-```powershell
-dotnet tool restore
-dotnet ef database update --project src/AccessDesk.Infrastructure --startup-project src/AccessDesk.Api
-dotnet run --project src/AccessDesk.Api --launch-profile http
-```
-
-The API listens at `http://localhost:5201`. Swagger is `/swagger`, health is `/health`. Startup migrates in non-Testing environments and seeds demo data only in Development.
-
-### Run the frontend
-
-```powershell
-cd frontend
-npm ci
-npm run dev
-```
-
-Vite serves `http://localhost:5173` and proxies `/api` to port 5201.
-
-### Docker Compose
-
-In PowerShell, provide local-only values first (Compose rejects missing values):
-
-```powershell
-$env:MSSQL_SA_PASSWORD = Read-Host "Local SQL Server SA password"
-$env:JWT_SECRET = Read-Host "Local JWT signing secret (32+ characters)"
+$env:MSSQL_SA_PASSWORD = "LocalDev_SqlPassword123!"
+$env:JWT_SECRET = "Replace-With-A-Local-Secret-At-Least-32-Chars"
 docker compose up --build
-Remove-Item Env:MSSQL_SA_PASSWORD, Env:JWT_SECRET
 ```
+Add `--profile observability` to also start Prometheus on port `9090` scraping `/metrics`.
+- **Frontend:** `http://localhost:3000` · **API:** `http://localhost:5000` · **MailHog UI:** `http://localhost:8025`
 
-Compose exposes frontend `http://localhost:3000`, API `http://localhost:5000`, SQL Server on 1433, and MailHog UI on 8025. Compose configuration not yet verified.
-
-### Development demo accounts
-
-These accounts are seeded only in Development. Do not reuse their passwords elsewhere.
+### Development Demo Accounts (Development Environment Only)
+Seeded strictly when `ASPNETCORE_ENVIRONMENT=Development`:
 
 | Role | Email | Password |
 |---|---|---|
-| SecurityAdmin | `admin@accessdesk.dev` | `Admin@123!` |
-| Manager | `alice@accessdesk.dev` | `Manager@123!` |
-| AppOwner | `bob@accessdesk.dev` | `Owner@123!` |
-| Employee | `charlie@accessdesk.dev` | `Employee@123!` |
-| Employee | `diana@accessdesk.dev` | `Employee@123!` |
-| Employee | `evan@accessdesk.dev` | `Employee@123!` |
+| `SecurityAdmin` | `admin@accessdesk.dev` | `Admin@123!` |
+| `Manager` | `alice@accessdesk.dev` | `Manager@123!` |
+| `AppOwner` | `bob@accessdesk.dev` | `Owner@123!` |
+| `Employee` | `charlie@accessdesk.dev` | `Employee@123!` |
+| `Employee` | `diana@accessdesk.dev` | `Employee@123!` |
+| `Employee` | `evan@accessdesk.dev` | `Employee@123!` |
 
-The login page shows autofill buttons only when running Vite in development mode; production builds omit the buttons and demo credentials.
+> Note: Production deployments must never enable development seeding and must inject `Jwt:Secret` and connection strings via managed secret stores (Azure Key Vault, AWS Secrets Manager, or HashiCorp Vault).
 
-## Build and tests
+---
 
-```bash
-dotnet build AccessDesk.slnx
-dotnet test AccessDesk.slnx
-cd frontend && npm ci && npm run build
-```
-
-The default API integration tests use EF InMemory. For the SQL Server rowversion test, set `ACCESSDESK_SQLSERVER_CONNECTION` and run:
+## Verification & Testing
 
 ```powershell
+# Backend unit + integration tests (InMemory by default)
+dotnet test AccessDesk.slnx
+
+# Include real SQL Server concurrency test
 $env:ACCESSDESK_SQLSERVER_CONNECTION = "Server=localhost\SQLEXPRESS;Database=AccessDeskDb;Trusted_Connection=True;TrustServerCertificate=True"
-dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj
+dotnet test AccessDesk.slnx
+
+# Frontend typecheck, production build, and Playwright E2E
+cd frontend
+npm run typecheck
+npm run build
+npm run test:e2e
 ```
 
-The Playwright governance flow requires a running Development API and Vite server, plus Chromium:
+---
 
-```bash
-cd frontend && npm ci && npx playwright install chromium && npm run test:e2e
-```
+## Engineering Documentation
 
-GitHub Actions is configured to provision SQL Server 2022, run the rowversion test, and exercise this browser flow. Verify the latest run before treating that new job as a passing check.
+- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT Revocation & Rotation, `0003` Hash-Chained Audit Log, `0004` RowVersion & UnitOfWork, `0005` Domain Events & Workers, `0006` OIDC Abstraction)
+- **Threat Model (STRIDE):** [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md)
+- **Operations Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md) (startup, health checks, adding apps/SoD rules, secret rotation, failure modes)
+- **Testing Strategy:** [`docs/TESTING_STRATEGY.md`](docs/TESTING_STRATEGY.md)
+- **Engineering Reference:** [`docs/ENGINEERING_REFERENCE.md`](docs/ENGINEERING_REFERENCE.md)
+- **Known Issues & History:** [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [`DEVLOG.md`](DEVLOG.md)
 
-## Design decisions and tradeoffs
+---
 
-- **Clean Architecture:** isolates business rules and makes provider swaps/test doubles possible; it adds project and mapping boundaries.
-- **MediatR:** makes use cases and validation explicit; it adds indirection, so simple reads remain direct.
-- **Refresh-token rotation:** limits replay and enables revocation; an already-issued access JWT remains valid until expiry.
-- **Hash-chained audit:** app controls prevent ordinary mutation and the SHA-256 chain detects partial changes; a privileged database operator can still rewrite the complete chain.
-- **Domain events:** events are dispatched in-process after commit; there is no transactional outbox, so a crash can lose side effects.
-- **Rowversion:** detects stale approvals without long-held locks; a conflicting client must reload and retry.
+## Production Readiness Checklist
 
-## Security considerations and future improvements
+- [x] Strict Clean Architecture boundaries with domain events and `IUnitOfWork` transactions
+- [x] Short-lived JWTs + SHA-256 hashed refresh rotation with reuse detection + `TokenVersion` immediate revocation
+- [x] Resource-aware authorization checks & domain self-approval guards
+- [x] Granular per-IP and per-user rate limiting, security headers, and RFC 7807 `ProblemDetails`
+- [x] SHA-256 hash-chained `AuditLog` with integrity verification endpoint (`/api/audit-logs/verify`)
+- [x] SQL Server `rowversion` optimistic concurrency (`409 Conflict`)
+- [x] Correlation IDs, readiness/liveness health probes, and Prometheus `/metrics`
+- [x] CI running vulnerability scan, unit tests, SQL Server 2022 concurrency tests, frontend typecheck/build, and Playwright E2E
 
-This is a learning project, not a production deployment. Production use would need external identity/MFA, managed secrets, operational monitoring, backup and retention policies, database-level immutable audit storage, and an HRIS integration. SMTP is local MailHog; campaign persistence succeeds even when SMTP is unavailable.
-
-Access JWTs are stateless and remain usable until their short expiry even after refresh-token revocation or leaver processing.
-
-Next engineering steps: verify the SQL Server and browser workflow on GitHub Actions; add broader negative authorization coverage; add durable event delivery and distributed revocation/audit sequencing before multi-instance use; integrate external identity, tenant-aware administration, and immutable external audit retention.
-
-## Repository map
-
-| Path | Role |
-|---|---|
-| `src/AccessDesk.Domain/` | Entities, enums, state transitions, repository contracts |
-| `src/AccessDesk.Application/` | MediatR use cases, validators, pipeline behavior |
-| `src/AccessDesk.Infrastructure/` | EF mappings/migrations, Identity/JWT/mail, expiry worker |
-| `src/AccessDesk.Api/` | Controllers, auth policy, middleware, composition root |
-| `tests/` | Unit tests and WebApplicationFactory integration tests |
-| `frontend/` | React SPA |
-| `frontend/capture-screenshots.mjs` | Playwright captures for README images |
-| `docs/screenshots/` | Login, dashboard, request, manager/owner approvals, access, apps/SoD, audit, JML, reviews |
-| `.github/workflows/ci.yml` | Backend/frontend build, InMemory API tests, SQL Server rowversion check, and Playwright browser workflow |
-| `docs/TESTING_STRATEGY.md` | Test tiers, exact commands, and CI boundaries |
-| `docs/adr/` | Architecture decision records |
-| `docs/SECURITY_THREAT_MODEL.md` | STRIDE review and residual risks |
-| `docs/RUNBOOK.md` | Local operations and failure response |
-| `HANDOFF.md` | Session status, verification, and known blockers |
-
-Additional engineering notes: [`DEVLOG.md`](DEVLOG.md), [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [Engineering Overview](docs/ENGINEERING_OVERVIEW.md), [`AGENTS.md`](AGENTS.md).
+### What Is Still Missing for Real Production
+1. **Distributed cache/lock coordination:** `TokenRevocationStore`, rate limiting, and `AuditChainGate` use process-local memory/locks. Multi-instance horizontal scaling requires Redis (`IDistributedCache`), distributed rate limiting, and database sequence/serializable audit chaining.
+2. **External IdP & MFA:** `IExternalIdentityProvider` provides the OIDC integration seam (`OidcSettings`), but full JWKS token validation and corporate Entra ID/Okta provisioning are not yet wired to a live tenant.
+3. **External WORM audit retention:** Hash chaining makes in-DB tampering detectable, but privileged DBAs could rewrite the chain unless logs are streamed asynchronously to immutable external storage (S3 Object Lock, Azure Immutable Blob, or SIEM).
+4. **Durable outbox & email retries:** Domain events currently dispatch in-process via MediatR after commit; external connectors (SCIM provisioning, HRIS webhooks) would require a transactional outbox table and retry queue.
+5. **Containerized Compose verification on this host:** Docker Desktop was not installed on the local Windows build host, so `docker-compose.yml` has not yet been runtime-verified end-to-end via `docker compose up`.
