@@ -8,8 +8,21 @@ on:
 
 jobs:
   backend:
-    name: Build and Test (.NET 10)
+    name: Build, Security Scan, and Test (.NET 10 + SQL Server)
     runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "CiSql_Password123!"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P CiSql_Password123! -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
 
@@ -21,17 +34,39 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore AccessDesk.slnx
 
+      - name: Check NuGet package vulnerabilities
+        run: |
+          dotnet list AccessDesk.slnx package --vulnerable --include-transitive | tee vuln.txt
+          if grep -E "^\s*>" vuln.txt; then
+            echo "Vulnerable NuGet packages detected!"
+            exit 1
+          fi
+
       - name: Build
         run: dotnet build AccessDesk.slnx --no-restore --configuration Release
 
       - name: Run Unit Tests
         run: dotnet test tests/AccessDesk.UnitTests/AccessDesk.UnitTests.csproj --no-build --configuration Release --verbosity normal
 
-      - name: Run Integration Tests
-        run: dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj --no-build --configuration Release --verbosity normal
+      - name: Seed SQL Server and Run Integration + Concurrency Tests
+        env:
+          ACCESSDESK_SQLSERVER_CONNECTION: "Server=127.0.0.1,1433;Database=AccessDeskDb;User Id=sa;Password=CiSql_Password123!;TrustServerCertificate=True;MultipleActiveResultSets=true"
+          ConnectionStrings__DefaultConnection: "Server=127.0.0.1,1433;Database=AccessDeskDb;User Id=sa;Password=CiSql_Password123!;TrustServerCertificate=True;MultipleActiveResultSets=true"
+          Jwt__Secret: "Ci-Ephemeral-Signing-Key-At-Least-32-Chars!"
+          ASPNETCORE_ENVIRONMENT: "Development"
+        run: |
+          dotnet run --project src/AccessDesk.Api --no-build --configuration Release --urls http://127.0.0.1:5201 &
+          API_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:5201/health/live > /dev/null; then break; fi
+            sleep 1
+          done
+          kill $API_PID || true
+          wait $API_PID 2>/dev/null || true
+          dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj --no-build --configuration Release --verbosity normal
 
   frontend:
-    name: Build Frontend (React + Vite)
+    name: Typecheck and Build Frontend (React + Vite)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -49,32 +84,29 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Build production bundle
         run: npm run build
 
-  governance-e2e:
-    name: SQL Server and Browser Governance Tests
+  e2e:
+    name: End-to-End Playwright Governance Tests
     runs-on: ubuntu-latest
+    needs: [backend, frontend]
     services:
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2022-latest
         env:
-          ACCEPT_EULA: Y
-          MSSQL_SA_PASSWORD: "AccessDesk_CI_Only!2026"
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "CiSql_Password123!"
         ports:
           - 1433:1433
         options: >-
-          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'AccessDesk_CI_Only!2026' -C -Q 'SELECT 1' || exit 1"
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P CiSql_Password123! -C -Q 'SELECT 1' || exit 1"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 20
-    env:
-      ASPNETCORE_ENVIRONMENT: Development
-      ASPNETCORE_URLS: http://127.0.0.1:5201
-      Jwt__Secret: "AccessDesk CI signing secret, never use outside automated tests 2026"
-      ConnectionStrings__DefaultConnection: "Server=127.0.0.1,1433;Database=AccessDeskE2E;User Id=sa;Password=AccessDesk_CI_Only!2026;TrustServerCertificate=True;MultipleActiveResultSets=true"
-      ACCESSDESK_SQLSERVER_CONNECTION: "Server=127.0.0.1,1433;Database=AccessDeskE2E;User Id=sa;Password=AccessDesk_CI_Only!2026;TrustServerCertificate=True;MultipleActiveResultSets=true"
-      ACCESSDESK_URL: http://127.0.0.1:5173
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
 
@@ -83,75 +115,40 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build API and SQL test project
-        run: dotnet build AccessDesk.slnx --configuration Release
-
-      - name: Start API
-        run: |
-          dotnet src/AccessDesk.Api/bin/Release/net10.0/AccessDesk.Api.dll > /tmp/accessdesk-api.log 2>&1 &
-          echo $! > /tmp/accessdesk-api.pid
-          for attempt in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:5201/health/ready; then exit 0; fi
-            sleep 2
-          done
-          cat /tmp/accessdesk-api.log
-          exit 1
-
-      - name: Run SQL Server rowversion test
-        run: dotnet test tests/AccessDesk.IntegrationTests/AccessDesk.IntegrationTests.csproj --no-build --configuration Release --filter FullyQualifiedName~SqlServerConcurrencyTests
-
-      - uses: actions/setup-node@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
+      - name: Build API
+        run: dotnet build src/AccessDesk.Api/AccessDesk.Api.csproj --configuration Release
 
-      - name: Install Chromium
-        working-directory: frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Start Vite
+      - name: Install Frontend and Playwright Chromium
         working-directory: frontend
         run: |
-          npm run dev -- --host 127.0.0.1 > /tmp/accessdesk-vite.log 2>&1 &
-          for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:5173/login > /dev/null; then exit 0; fi
-            sleep 2
-          done
-          cat /tmp/accessdesk-vite.log
-          exit 1
+          npm ci
+          npx playwright install chromium
 
-      - name: Run browser governance flow
-        working-directory: frontend
-        run: npm run test:e2e
-
-      - name: Restart API to reset in-memory login limiter
+      - name: Run Playwright E2E Workflow
+        env:
+          ConnectionStrings__DefaultConnection: "Server=127.0.0.1,1433;Database=AccessDeskDb;User Id=sa;Password=CiSql_Password123!;TrustServerCertificate=True;MultipleActiveResultSets=true"
+          Jwt__Secret: "Ci-Ephemeral-Signing-Key-At-Least-32-Chars!"
+          ASPNETCORE_ENVIRONMENT: "Development"
+          ACCESSDESK_URL: "http://127.0.0.1:5173"
         run: |
-          kill "$(cat /tmp/accessdesk-api.pid)"
-          for attempt in {1..30}; do
-            if ! curl --fail --silent http://127.0.0.1:5201/health/live > /dev/null; then break; fi
+          dotnet run --project src/AccessDesk.Api --no-build --configuration Release --urls http://127.0.0.1:5201 &
+          API_PID=$!
+          (cd frontend && npm run dev -- --host 127.0.0.1 --port 5173) &
+          VITE_PID=$!
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:5201/health/live > /dev/null && curl -sf http://127.0.0.1:5173 > /dev/null; then
+              break
+            fi
             sleep 1
           done
-          dotnet src/AccessDesk.Api/bin/Release/net10.0/AccessDesk.Api.dll >> /tmp/accessdesk-api.log 2>&1 &
-          echo $! > /tmp/accessdesk-api.pid
-          for attempt in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:5201/health/ready > /dev/null; then exit 0; fi
-            sleep 2
-          done
-          cat /tmp/accessdesk-api.log
-          exit 1
-
-      - name: Capture refreshed UI screenshots
-        working-directory: frontend
-        run: npm run capture:screenshots
-
-      - name: Upload screenshot review artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: readme-screenshots
-          path: docs/screenshots/*.png
-          if-no-files-found: error
+          cd frontend && npm run test:e2e
+          EXIT_CODE=$?
+          kill $API_PID $VITE_PID || true
+          exit $EXIT_CODE
