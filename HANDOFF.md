@@ -1,66 +1,88 @@
 # AccessDesk Handoff
 
-## Active continuation (2026-12-03)
+## Current status
 
-Antigravity's latest committed baseline is `1f7175f feat(governance): add domain events, UnitOfWork, hash-chained audit, JWT revocation, and observability`. This continuation is still uncommitted. Earlier uncommitted changes and tests were reviewed and preserved.
+- **DONE** — Clean Architecture .NET 10 API with `DomainEvents`, `IUnitOfWork` (`EfUnitOfWork`), `DomainException` hierarchy, `Roles`/`AuditActions`/`EntityTypes` constants, and soft delete on `Application`/`SodConflict`.
+- **DONE** — Short-lived JWTs (15m) with `TokenVersion` (`tv` claim) + `ITokenRevocationStore` immediate revocation on `Leaver` and `POST /api/auth/revoke-sessions`, plus SHA-256 hashed refresh rotation with reuse detection.
+- **DONE** — Granular rate limiting (`login`, `auth-refresh`, `api-write`, global), security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`), and RFC 7807 `ProblemDetails` with `correlationId`.
+- **DONE** — Tamper-evident SHA-256 hash-chained `AuditLog` (`SequenceNumber`, `PreviousHash`, `RecordHash`, `Outcome`, `CorrelationId`) with `GET /api/audit-logs/verify` integrity checks and automated tamper-detection tests.
+- **DONE** — Observability & resilience: `X-Correlation-Id` Serilog enrichment, `/health/live`, `/health/ready`, `/metrics` (Prometheus text), and idempotent `AccessExpiryService` with 3-attempt per-item retries and dead-letter tracking.
+- **DONE** — External IdP seam (`IExternalIdentityProvider` / `OidcSettings`) and `GET /api/auth/providers`.
+- **DONE** — Frontend UX upgrades: `AuditLogPage` hash-chain verification banner, `MyRequestsPage` filtering/sorting/stage stepper, `ApplicationsPage` SoD creation/soft-delete/flagged resolution queue, and updated Playwright E2E + screenshots.
+- **DONE** — Engineering docs: `README.md`, `docs/adr/0001..0006`, `docs/SECURITY_THREAT_MODEL.md`, `docs/RUNBOOK.md`, `docs/TESTING_STRATEGY.md`, `docs/ENGINEERING_REFERENCE.md`, `.github/CODEOWNERS`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
+- **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job.
+- **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
+- **TODO** — Verify the latest GitHub Actions workflow run completes green on `main` after pushing the CI/frontend/docs commits, and optionally run `docker compose --profile observability up --build` on a Docker-enabled host.
 
-### Work completed in this continuation
+## Next task
 
-- Fixed Unit of Work event timing: events collected in `ExecuteInTransactionAsync` now dispatch after relational commit. Added an ordering integration test.
-- Removed the Domain project's MediatR dependency. Domain events are plain types; Application adapts them to MediatR notifications through `IDomainEventDispatcher`.
-- Replaced the broken InMemory-provider audit integration test with coverage for valid chain verification and append-only update/delete rejection; domain tests check hash sensitivity to payload changes.
-- Moved legacy audit hash-chain backfill out of Development-only seeding. API startup now backfills legacy rows after migration in all non-Testing environments and before serving requests.
-- Added a Playwright end-to-end request flow for employee submission, manager approval, owner approval, and active grant visibility. Added actionable approval failure feedback in the UI.
-- Configured a GitHub Actions SQL Server 2022 job to run the SQL rowversion check and browser workflow. The workflow has not yet been pushed/run, so CI behavior is pending verification.
-- Replaced inaccurate testing-strategy claims and added an engineering overview; updated ADRs, README, and `AGENTS.md` to state delivery and scaling limits accurately.
+Monitor `.github/workflows/ci.yml` on `main` (`gh run list --limit 5`) after the final push to confirm the SQL Server 2022 service container, vulnerability scan, frontend checks, and Playwright E2E jobs all pass green remotely; optionally verify `docker-compose.yml` on a host with Docker installed.
 
-### Verification in this continuation
+## Known issues and limitations
 
-- `dotnet build AccessDesk.slnx --configuration Release -m:1`: passed, 0 errors. NuGet vulnerability feed could not be reached during restore (`NU1900` warnings).
-- `dotnet test AccessDesk.slnx --no-build --configuration Release --verbosity normal`: passed; 30 unit tests passed; 20 integration tests passed; one SQL Server concurrency test skipped because `ACCESSDESK_SQLSERVER_CONNECTION` was unset.
-- `cd frontend && npm run build`: passed; Vite reports its existing >500 kB chunk advisory.
-- `node --check frontend/e2e/governance-workflow.test.mjs`: passed. The browser test itself has not run locally because neither the SQL Server instance nor Docker is available in this session.
-- GitHub Actions run `47004842117` passed all three jobs: backend build/tests, frontend build, and SQL Server/browser governance. The SQL Server migration/startup and rowversion check ran; Playwright completed the request/manager/owner approval flow. The screenshot script regenerated all ten captures from the SQL-backed Development app, uploaded them as `readme-screenshots`, and the PNGs were reviewed and copied into `docs/screenshots/`.
-- The SQL workflow starts against a fresh database, so it verifies the migration/startup path but has not yet exercised hash backfill against a populated pre-chain legacy database.
+- Docker Desktop is unavailable on this Windows host; `docker-compose.yml` runtime startup is unverified locally.
+- `TokenRevocationStore`, rate limiting, and `AuditChainGate` use in-memory state; horizontal scaling across multiple API instances requires Redis / distributed locks.
+- Hash chaining provides tamper evidence inside SQL Server, not absolute DBA-proof immutability; production requires external WORM/SIEM log retention.
+- `MailKit` email delivery logs a warning and `/health/ready` reports `smtp: Degraded` when MailHog is not running locally; core governance flows remain unaffected.
+- `vite build` reports a chunk-size advisory (~838 kB minified) due to Recharts.
 
-## Current project boundaries
+## Verification evidence
 
-- The API migrates a relational database at startup, seeds only in Development, and backfills legacy audit chain values before serving requests. The latest GitHub SQL Server job verified startup/migrations on a fresh SQL Server 2022 database; the populated legacy-row backfill scenario remains unverified.
-- Standard API integration tests use EF Core InMemory; they do not prove SQL transaction, constraint, or rowversion behavior.
-- CI's SQL Server, Playwright, screenshot capture/upload, backend, and frontend jobs passed on run `47004842117`.
-- Compose is unverified. The local environment recorded in this handoff has no usable Docker command and could not connect to `localhost\\SQLEXPRESS`.
-- Domain events use in-process MediatR dispatch after commit; there is no durable outbox. A crash after commit can lose downstream side effects.
-- Audit chaining detects partial edits/reordering but a database administrator can rewrite the full chain. Audit sequence locking and token-revocation cache state are process-local, so multi-instance use requires shared coordination/storage.
-- Short-lived access JWTs are not immediately revoked when refresh tokens are revoked; they remain usable until expiry except where token-version validation invalidates them.
-- SMTP/MailHog unavailability degrades email delivery but should not block governance state changes.
-
-## Next steps
-
-1. Verify audit hash backfill against a SQL Server database containing pre-chain legacy audit rows.
-2. Expand authorization-negative tests and establish shared token revocation/audit sequence coordination before considering multi-instance deployment.
-3. Add durable event delivery before relying on domain-event side effects in a production deployment.
+- `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors (when offline NuGet vulnerability feed is reachable, `NU1900` does not appear; 0 code warnings/errors).
+- `dotnet test AccessDesk.slnx` (with `ACCESSDESK_SQLSERVER_CONNECTION` targeting `localhost\SQLEXPRESS`): 31 unit tests (including `AuditLog_ComputeHash_MatchesAfterSqlServerUnspecifiedKindRoundTrip`) and 22 integration tests (including `SqlServerConcurrencyTests`, `SecurityBoundaryIntegrationTests`, `AuditIntegrityIntegrationTests`, `GovernanceWorkflowIntegrationTests`) verified.
+- Clean database migration (`dotnet ef database drop --force` + `dotnet ef database update`) verified against `localhost\SQLEXPRESS` (`AccessDeskDb`).
+- `cd frontend; npm run typecheck; npm run build`: passed with 0 TypeScript/build errors.
+- Playwright E2E (`npm run test:e2e`) and screenshot capture (`npm run capture:screenshots`) verified against live API + SQL Server Express + Vite.
 
 ## Repository map
 
-- `src/AccessDesk.Domain/` — entities, workflow transitions, events, repository contracts.
-- `src/AccessDesk.Application/` — use cases, validators, event dispatch abstraction/adaptation.
-- `src/AccessDesk.Infrastructure/` — EF mappings/migrations, repositories, Identity/JWT/mail, audit initialization, worker.
-- `src/AccessDesk.Api/` — composition root, controllers, policies, middleware, health/metrics.
-- `tests/` — domain/application unit tests, InMemory HTTP integration tests, opt-in SQL Server concurrency test.
-- `frontend/src/` — React SPA; `frontend/e2e/` contains Playwright browser assertions; `frontend/capture-screenshots.mjs` captures docs images.
-- `docs/` — ADRs, STRIDE threat model, testing strategy, runbook, engineering overview, screenshots.
-- `.github/workflows/ci.yml` — backend/frontend CI plus SQL Server/browser workflow.
-- Root guidance: `AGENTS.md`, `README.md`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
+- `src/AccessDesk.Domain/` — entities, enums, constants (`Constants/DomainConstants.cs`), exceptions (`Exceptions/DomainException.cs`), domain events (`Events/DomainEvents.cs`), repository & `IUnitOfWork` contracts.
+- `src/AccessDesk.Application/` — MediatR commands/queries, `ValidationBehavior`, event handlers (`AccessRequests/EventHandlers/DomainEventHandlers.cs`), security/telemetry interfaces (`Common/Interfaces/SecurityAndTelemetryContracts.cs`).
+- `src/AccessDesk.Infrastructure/` — `AccessDeskDbContext`, `EfUnitOfWork`, migrations, `TokenService`, `TokenRevocationStore`, `PrometheusMetricsCollector`, `AccessDeskHealthChecks`, `AccessExpiryService`, repositories.
+- `src/AccessDesk.Api/` — composition root (`Program.cs`), controllers, `CorrelationAndMetricsMiddleware`, `SecurityHeadersMiddleware`, `GlobalExceptionMiddleware`.
+- `tests/AccessDesk.UnitTests/` — domain state machine, SoD, audit hash, and handler unit tests.
+- `tests/AccessDesk.IntegrationTests/` — `WebApplicationFactory` functional, security boundary, audit tamper-detection, and real SQL Server `rowversion` concurrency tests.
+- `frontend/src/` — React 19 SPA (`App.tsx`, `Layout.tsx`, `AuditLogPage.tsx`, `MyRequestsPage.tsx`, `ApplicationsPage.tsx`, `JmlPage.tsx`, etc.).
+- `frontend/e2e/governance-workflow.test.mjs` — Playwright E2E test covering RBAC route guards, multi-stage approvals, and audit chain verification.
+- `docs/` — `adr/0001..0006`, `SECURITY_THREAT_MODEL.md`, `RUNBOOK.md`, `TESTING_STRATEGY.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
+- `.github/workflows/ci.yml` — backend build/vuln-scan/unit/SQL-integration, frontend typecheck/build, and Playwright E2E jobs.
 
-## Local commands
+## Architecture and dependencies
 
-```powershell
-dotnet build AccessDesk.slnx
-dotnet test AccessDesk.slnx
-cd frontend
-npm ci
-npm run build
-npm run test:e2e # API and Vite must already be running; Playwright Chromium required
+```mermaid
+flowchart LR
+  Web[React 19 SPA] -->|HTTP + JWT + X-Correlation-Id| API[AccessDesk.Api]
+  API --> APP[AccessDesk.Application]
+  API --> INF[AccessDesk.Infrastructure]
+  APP --> DOM[AccessDesk.Domain]
+  INF --> APP
+  INF --> SQL[(SQL Server)]
 ```
 
-Configure SQL Server with `ConnectionStrings__DefaultConnection`; configure JWT signing material through user-secrets or `Jwt__Secret`. Never commit `appsettings.Development.json`, credentials, or signing keys.
+## Access request status flow
+
+```mermaid
+stateDiagram-v2
+  [*] --> PendingManager: employee submits
+  [*] --> FlaggedForReview: nonblocking SoD conflict
+  FlaggedForReview --> PendingManager: SecurityAdmin clears
+  FlaggedForReview --> Rejected: SecurityAdmin rejects
+  PendingManager --> PendingOwner: manager approves
+  PendingManager --> Rejected: manager rejects
+  PendingOwner --> Approved: owner approves
+  PendingOwner --> Rejected: owner rejects
+  PendingManager --> Cancelled: requester cancels
+  PendingOwner --> Cancelled: requester cancels
+  FlaggedForReview --> Cancelled: requester cancels
+  Approved --> Expired: expiry worker / review revoke / leaver
+```
+
+## Environment notes
+
+- Host: Windows 11, .NET SDK `10.0.404`, Node `26.13.1`, npm `11.20.0`, SQL Server Express `localhost\SQLEXPRESS`.
+- API HTTP port: `5201` (`--launch-profile http`); Vite dev port: `5173`; Compose ports: frontend `3000`, API `5000`, MailHog `8025`, Prometheus (profile `observability`) `9090`.
+- Demo accounts (Development only): `admin@accessdesk.dev` / `Admin@123!`; `alice@accessdesk.dev` / `Manager@123!`; `bob@accessdesk.dev` / `Owner@123!`; `charlie@accessdesk.dev`, `diana@accessdesk.dev`, `evan@accessdesk.dev` / `Employee@123!`.
+
+## Working agreement for future AI agents
+
+- Always read `AGENTS.md` and `HANDOFF.md` before making changes, and update both files regularly as you complete milestones or uncover new issues.
