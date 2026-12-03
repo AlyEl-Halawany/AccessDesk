@@ -88,7 +88,8 @@ jobs:
 
       - name: Start API
         run: |
-          dotnet run --project src/AccessDesk.Api --configuration Release --no-build --no-launch-profile > /tmp/accessdesk-api.log 2>&1 &
+          dotnet src/AccessDesk.Api/bin/Release/net10.0/AccessDesk.Api.dll > /tmp/accessdesk-api.log 2>&1 &
+          echo $! > /tmp/accessdesk-api.pid
           for attempt in {1..60}; do
             if curl --fail --silent http://127.0.0.1:5201/health/ready; then exit 0; fi
             sleep 2
@@ -124,13 +125,29 @@ jobs:
           cat /tmp/accessdesk-vite.log
           exit 1
 
-      - name: Run browser governance flow
-        working-directory: frontend
-        run: npm run test:e2e
-
       - name: Capture refreshed UI screenshots
         working-directory: frontend
         run: npm run capture:screenshots
+
+      - name: Restart API to reset in-memory login limiter
+        run: |
+          kill "$(cat /tmp/accessdesk-api.pid)"
+          for attempt in {1..30}; do
+            if ! curl --fail --silent http://127.0.0.1:5201/health/live > /dev/null; then break; fi
+            sleep 1
+          done
+          dotnet src/AccessDesk.Api/bin/Release/net10.0/AccessDesk.Api.dll >> /tmp/accessdesk-api.log 2>&1 &
+          echo $! > /tmp/accessdesk-api.pid
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:5201/health/ready > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/accessdesk-api.log
+          exit 1
+
+      - name: Run browser governance flow
+        working-directory: frontend
+        run: npm run test:e2e
 
       - name: Upload screenshot review artifact
         uses: actions/upload-artifact@v4
