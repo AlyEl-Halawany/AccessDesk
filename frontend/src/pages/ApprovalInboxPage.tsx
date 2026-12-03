@@ -11,6 +11,7 @@ export const ApprovalInboxPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [rejectingId, setRejectingId] = useState<number | null>(null);
   const [reason, setReason] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const { data: pending, isLoading } = useQuery({
     queryKey: ['pending-approvals'],
@@ -21,9 +22,11 @@ export const ApprovalInboxPage: React.FC = () => {
   const approveMutation = useMutation({
     mutationFn: (id: number) => apiClient.post(`/api/requests/${id}/approve`, {}),
     onSuccess: () => {
+      setActionError('');
       queryClient.invalidateQueries({ queryKey: ['pending-approvals'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
+    onError: () => setActionError('This request could not be approved. Refresh the inbox and try again.'),
   });
 
   const rejectMutation = useMutation({
@@ -32,9 +35,11 @@ export const ApprovalInboxPage: React.FC = () => {
     onSuccess: () => {
       setRejectingId(null);
       setReason('');
+      setActionError('');
       queryClient.invalidateQueries({ queryKey: ['pending-approvals'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },
+    onError: () => setActionError('This request could not be rejected. Refresh the inbox and try again.'),
   });
 
   if (isLoading) return <LoadingState label="Loading approval inbox…" />;
@@ -46,6 +51,12 @@ export const ApprovalInboxPage: React.FC = () => {
         title="Approval inbox"
         description="Decide on access requests waiting for your sign-off."
       />
+
+      {actionError && (
+        <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-danger">
+          {actionError}
+        </div>
+      )}
 
       {requests.length === 0 ? (
         <EmptyState icon={Inbox} title="Inbox is clear" description="There are no requests awaiting your decision." />
