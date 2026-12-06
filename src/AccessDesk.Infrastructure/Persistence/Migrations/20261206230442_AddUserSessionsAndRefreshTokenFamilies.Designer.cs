@@ -993,7 +993,7 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
                     b.HasOne("AccessDesk.Domain.Entities.ApplicationUser", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
 
                     b.Navigation("User");
