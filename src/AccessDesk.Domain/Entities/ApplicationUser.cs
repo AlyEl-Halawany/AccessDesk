@@ -29,6 +29,15 @@ public class ApplicationUser : IdentityUser<int>, IHasDomainEvents
     /// </summary>
     public int TokenVersion { get; set; } = 1;
 
+    /// <summary>
+    /// The external identity provider this account is linked to, e.g. "EntraId". Null for an
+    /// account that only signs in locally.
+    /// </summary>
+    public string? ExternalProvider { get; set; }
+
+    /// <summary>The provider's stable subject identifier ("sub") for this account.</summary>
+    public string? ExternalSubject { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     // Navigation

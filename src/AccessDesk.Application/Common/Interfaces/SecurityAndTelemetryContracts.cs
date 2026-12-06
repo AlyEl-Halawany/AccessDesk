@@ -76,13 +76,43 @@ public sealed record ExternalIdentityResult(
     string LastName,
     IReadOnlyCollection<string> Roles);
 
+/// <summary>
+/// Configuration for the external OpenID Connect provider. The section is absent by default,
+/// which is what keeps the local Identity path the only way in until an operator turns this on.
+/// </summary>
 public sealed class OidcSettings
 {
     public const string SectionName = "Authentication:Oidc";
-    public bool Enabled { get; set; } = false;
+
+    /// <summary>False keeps the deployment on local Identity only.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>Display name of the provider, e.g. EntraId or Okta.</summary>
     public string ProviderName { get; set; } = "EntraId";
+
+    /// <summary>Issuer base URL. Discovery is read from {Authority}/.well-known/openid-configuration.</summary>
     public string Authority { get; set; } = string.Empty;
+
+    /// <summary>The audience the id token must be issued for.</summary>
     public string ClientId { get; set; } = string.Empty;
+
+    /// <summary>Reject a plain-HTTP authority. Only a test against a stub provider turns this off.</summary>
+    public bool RequireHttpsMetadata { get; set; } = true;
+
+    /// <summary>Claim that carries the user's roles. Entra ID uses "roles", Okta often "groups".</summary>
+    public string RoleClaimType { get; set; } = "roles";
+
+    /// <summary>Create a local user on first successful external sign-in.</summary>
+    public bool JitProvisionUsers { get; set; } = true;
+
+    /// <summary>Role given to a just-in-time provisioned user.</summary>
+    public string DefaultRole { get; set; } = "Employee";
+
+    /// <summary>
+    /// Whether the local password endpoint stays available while the external provider is on.
+    /// A deployment that has migrated its users turns this off; development keeps it on.
+    /// </summary>
+    public bool AllowLocalLogin { get; set; } = true;
 }
 
 /// <summary>Application-level operational metrics recorder.</summary>

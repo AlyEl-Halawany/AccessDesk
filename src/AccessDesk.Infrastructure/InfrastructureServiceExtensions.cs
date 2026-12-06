@@ -71,7 +71,9 @@ public static class InfrastructureServiceExtensions
         services.AddSingleton<ICorrelationContext, CorrelationContextAccessor>();
         services.Configure<OidcSettings>(configuration.GetSection(OidcSettings.SectionName));
         services.Configure<RefreshTokenOptions>(configuration.GetSection(RefreshTokenOptions.SectionName));
-        services.AddScoped<IExternalIdentityProvider, ConfiguredExternalIdentityProvider>();
+        services.AddHttpClient(OidcExternalIdentityProvider.HttpClientName);
+        services.AddSingleton<IExternalIdentityProvider, OidcExternalIdentityProvider>();
+        services.AddScoped<ExternalIdentityService>();
 
         // --- Observability & Worker State ---
         services.AddSingleton<IAccessDeskMetrics, AccessDeskMetrics>();
