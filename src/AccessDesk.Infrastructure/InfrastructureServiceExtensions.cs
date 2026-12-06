@@ -37,9 +37,10 @@ public static class InfrastructureServiceExtensions
                 configuration.GetConnectionString("DefaultConnection"),
                 sql => sql.MigrationsAssembly(typeof(AccessDeskDbContext).Assembly.FullName)));
 
-        // The unit of work and the outbox are written against DbContext rather than the
-        // concrete context, so the same code can run against a real relational engine in
-        // tests. That means wiring them by hand: DbContext itself is not in the container.
+        // The unit of work, the outbox and token issuance are written against DbContext rather
+        // than the concrete context, so the same code can run against a real relational engine
+        // in tests. That means wiring them by hand: DbContext itself is not in the container.
+        services.AddScoped<DbContext>(sp => sp.GetRequiredService<AccessDeskDbContext>());
         services.AddScoped<IOutbox>(sp => new EfOutbox(
             sp.GetRequiredService<AccessDeskDbContext>(),
             sp.GetRequiredService<IOutboxSerializer>()));
@@ -69,6 +70,7 @@ public static class InfrastructureServiceExtensions
         services.AddSingleton<ITokenRevocationStore, TokenRevocationStore>();
         services.AddSingleton<ICorrelationContext, CorrelationContextAccessor>();
         services.Configure<OidcSettings>(configuration.GetSection(OidcSettings.SectionName));
+        services.Configure<RefreshTokenOptions>(configuration.GetSection(RefreshTokenOptions.SectionName));
         services.AddScoped<IExternalIdentityProvider, ConfiguredExternalIdentityProvider>();
 
         // --- Observability & Worker State ---
