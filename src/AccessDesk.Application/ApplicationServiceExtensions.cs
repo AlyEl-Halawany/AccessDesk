@@ -2,8 +2,9 @@ using FluentValidation;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using AccessDesk.Application.Common.Behaviors;
-using AccessDesk.Application.Common.Events;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
+using AccessDesk.Application.Common.Outbox.Handlers;
 
 namespace AccessDesk.Application;
 
@@ -18,7 +19,12 @@ public static class ApplicationServiceExtensions
         // Register all MediatR handlers from this assembly
         services.AddMediatR(cfg =>
             cfg.RegisterServicesFromAssembly(typeof(ApplicationServiceExtensions).Assembly));
-        services.AddScoped<IDomainEventDispatcher, MediatRDomainEventDispatcher>();
+        // Outbox delivery: handlers run from the background processor, not from the request.
+        services.AddSingleton<IOutboxSerializer, OutboxSerializer>();
+        services.AddScoped<IOutboxHandler, GovernanceMetricsOutboxHandler>();
+        services.AddScoped<IOutboxHandler, NotificationOutboxHandler>();
+        services.AddScoped<IOutboxHandler, EmailOutboxHandler>();
+        services.AddScoped<OutboxHandlerDispatcher>();
 
         // Register all FluentValidation validators from this assembly
         services.AddValidatorsFromAssembly(typeof(ApplicationServiceExtensions).Assembly);

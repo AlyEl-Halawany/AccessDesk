@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 using AccessDesk.Infrastructure.BackgroundServices;
@@ -30,7 +31,17 @@ public static class InfrastructureServiceExtensions
                 configuration.GetConnectionString("DefaultConnection"),
                 sql => sql.MigrationsAssembly(typeof(AccessDeskDbContext).Assembly.FullName)));
 
-        services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+        // The unit of work and the outbox are written against DbContext rather than the
+        // concrete context, so the same code can run against a real relational engine in
+        // tests. That means wiring them by hand: DbContext itself is not in the container.
+        services.AddScoped<IOutbox>(sp => new EfOutbox(
+            sp.GetRequiredService<AccessDeskDbContext>(),
+            sp.GetRequiredService<IOutboxSerializer>()));
+        services.AddScoped<IDeliveryReceiptStore>(sp => new EfDeliveryReceiptStore(
+            sp.GetRequiredService<AccessDeskDbContext>()));
+        services.AddScoped<IUnitOfWork>(sp => new EfUnitOfWork(
+            sp.GetRequiredService<AccessDeskDbContext>(),
+            sp.GetRequiredService<IOutbox>()));
 
         // --- ASP.NET Core Identity ---
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>

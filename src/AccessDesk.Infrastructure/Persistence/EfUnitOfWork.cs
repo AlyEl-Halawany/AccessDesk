@@ -1,48 +1,40 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
-using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Infrastructure.Persistence;
 
 /// <summary>
-/// Coordinates transactional boundaries and publishes collected domain events
-/// once changes are persisted.
+/// Coordinates transactional boundaries. Domain events raised by tracked aggregates are
+/// written to the outbox as part of the same <c>SaveChanges</c> call as the state change, so
+/// the event and the change commit or roll back together and nothing is dispatched from
+/// memory after the commit.
 /// </summary>
 public class EfUnitOfWork : IUnitOfWork
 {
-    private readonly AccessDeskDbContext _db;
-    private readonly IDomainEventDispatcher _domainEventDispatcher;
-    private bool _deferDomainEventDispatch;
+    private readonly DbContext _db;
+    private readonly IOutbox _outbox;
 
-    public EfUnitOfWork(AccessDeskDbContext db, IDomainEventDispatcher domainEventDispatcher)
+    public EfUnitOfWork(DbContext db, IOutbox outbox)
     {
         _db = db;
-        _domainEventDispatcher = domainEventDispatcher;
+        _outbox = outbox;
     }
 
     public async Task<int> SaveChangesAsync(CancellationToken ct = default)
     {
-        var result = await _db.SaveChangesAsync(ct);
-        if (!_deferDomainEventDispatch)
-            await DispatchDomainEventsAsync(ct);
-        return result;
+        CaptureDomainEvents();
+        return await _db.SaveChangesAsync(ct);
     }
 
     public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken ct = default)
     {
-        if (_deferDomainEventDispatch)
-        {
-            await operation(ct);
-            return;
-        }
-
         if (_db.Database.CurrentTransaction is not null)
             throw new InvalidOperationException("Transactions must be owned by the Unit of Work.");
 
         IDbContextTransaction? transaction = null;
-        _deferDomainEventDispatch = true;
         try
         {
             if (_db.Database.IsRelational())
@@ -61,42 +53,30 @@ public class EfUnitOfWork : IUnitOfWork
         }
         finally
         {
-            try
-            {
-                if (transaction is not null)
-                    await transaction.DisposeAsync();
-            }
-            finally
-            {
-                _deferDomainEventDispatch = false;
-            }
+            if (transaction is not null)
+                await transaction.DisposeAsync();
         }
-
-        await DispatchDomainEventsAsync(ct);
     }
 
-    private async Task DispatchDomainEventsAsync(CancellationToken ct)
+    /// <summary>
+    /// Moves every event raised by a tracked aggregate into the outbox. Runs before the save,
+    /// so the rows are part of the same change set and therefore the same transaction.
+    /// </summary>
+    private void CaptureDomainEvents()
     {
-        while (true)
+        var aggregates = _db.ChangeTracker
+            .Entries<IHasDomainEvents>()
+            .Where(e => e.Entity.DomainEvents.Count > 0)
+            .Select(e => e.Entity)
+            .ToList();
+
+        foreach (var aggregate in aggregates)
         {
-            var aggregates = _db.ChangeTracker
-                .Entries<IHasDomainEvents>()
-                .Where(e => e.Entity.DomainEvents.Count > 0)
-                .Select(e => e.Entity)
-                .ToList();
-
-            if (aggregates.Count == 0)
-                break;
-
-            var events = aggregates
-                .SelectMany(a => a.DomainEvents)
-                .ToList();
-
-            foreach (var aggregate in aggregates)
-                aggregate.ClearDomainEvents();
+            var events = aggregate.DomainEvents.ToList();
+            aggregate.ClearDomainEvents();
 
             foreach (var domainEvent in events)
-                await _domainEventDispatcher.DispatchAsync(domainEvent, ct);
+                _outbox.Enqueue(domainEvent);
         }
     }
 }

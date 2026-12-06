@@ -1,47 +1,70 @@
+using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
-using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Events;
 using AccessDesk.Infrastructure.Persistence;
 
 namespace AccessDesk.IntegrationTests;
 
+/// <summary>
+/// Wiring tests for the unit of work. These run on the EF InMemory provider, which has no
+/// transactions, so they prove only that a raised event becomes an outbox row inside the
+/// caller's transaction and is cleared from the aggregate. Atomicity and rollback are proven
+/// against a real relational database in <see cref="OutboxTransactionTests"/>.
+/// </summary>
 public class UnitOfWorkIntegrationTests
 {
-    [Fact]
-    public async Task ExecuteInTransactionAsync_DispatchesDomainEventsAfterOperationCompletes()
+    private static (AccessDeskDbContext Db, EfUnitOfWork UnitOfWork, OutboxSerializer Serializer) CreateUnitOfWork()
     {
         var options = new DbContextOptionsBuilder<AccessDeskDbContext>()
             .UseInMemoryDatabase($"UnitOfWork_{Guid.NewGuid():N}")
             .Options;
-        var publisher = new RecordingDomainEventDispatcher();
 
-        await using var db = new AccessDeskDbContext(options);
-        var unitOfWork = new EfUnitOfWork(db, publisher);
+        var db = new AccessDeskDbContext(options);
+        var serializer = new OutboxSerializer();
+        return (db, new EfUnitOfWork(db, new EfOutbox(db, serializer)), serializer);
+    }
+
+    [Fact]
+    public async Task SaveChanges_RecordsRaisedDomainEventsInTheOutbox()
+    {
+        var (db, unitOfWork, serializer) = CreateUnitOfWork();
+        await using var _ = db;
+
         var user = new ApplicationUser { Id = 42, FirstName = "Alex", LastName = "Rivera" };
         user.Deactivate(processedByUserId: 1, revokedAccessCount: 0, revokedTokenCount: 1);
-        db.Users.Add(user);
 
         await unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
+            db.Users.Add(user);
             await unitOfWork.SaveChangesAsync(ct);
-            Assert.Empty(publisher.Published);
+
+            // The event is already in the outbox inside the transaction; nothing was
+            // dispatched from memory before the commit.
+            var staged = await db.OutboxMessages.AsNoTracking().SingleAsync(ct);
+            staged.EventType.Should().Be(nameof(LeaverProcessedEvent));
         });
 
-        var publishedEvent = Assert.Single(publisher.Published);
-        var leaverEvent = Assert.IsType<LeaverProcessedEvent>(publishedEvent);
-        Assert.Equal(user.Id, leaverEvent.UserId);
-        Assert.Empty(user.DomainEvents);
+        var message = await db.OutboxMessages.AsNoTracking().SingleAsync();
+        var payload = serializer.Deserialize<LeaverProcessedEvent>(message.Payload);
+        payload.UserId.Should().Be(42);
+        payload.RevokedTokenCount.Should().Be(1);
+        user.DomainEvents.Should().BeEmpty();
     }
 
-    private sealed class RecordingDomainEventDispatcher : IDomainEventDispatcher
+    [Fact]
+    public async Task SaveChanges_WritesNoOutboxRowWhenNoEventWasRaised()
     {
-        public List<IDomainEvent> Published { get; } = [];
+        var (db, unitOfWork, _) = CreateUnitOfWork();
+        await using var __ = db;
 
-        public Task DispatchAsync(IDomainEvent domainEvent, CancellationToken cancellationToken = default)
+        await unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            Published.Add(domainEvent);
-            return Task.CompletedTask;
-        }
+            db.Users.Add(new ApplicationUser { Id = 7, FirstName = "Sam", LastName = "Ito" });
+            await unitOfWork.SaveChangesAsync(ct);
+        });
+
+        (await db.OutboxMessages.AsNoTracking().CountAsync()).Should().Be(0);
     }
 }
