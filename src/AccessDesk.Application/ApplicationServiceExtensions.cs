@@ -31,6 +31,7 @@ public static class ApplicationServiceExtensions
         // singletons because a decision is a pure function of the principal and the resource
         // facts handed to it, so nothing here holds request state.
         services.AddSingleton(AccessPolicyCatalog.Default);
+        services.AddSingleton<IAccessPolicyCatalog>(AccessPolicyCatalog.Default);
         services.AddSingleton<IAccessAuthorization, AccessAuthorization>();
 
         // Register all FluentValidation validators from this assembly

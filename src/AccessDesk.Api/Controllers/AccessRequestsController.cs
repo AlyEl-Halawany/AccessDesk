@@ -4,8 +4,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Application.AccessRequests.Commands;
 using AccessDesk.Application.AccessRequests.Queries;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -29,6 +31,18 @@ public class AccessRequestsController : ControllerBase
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    /// <summary>The caller, as the authorization layer reasons about them.</summary>
+    private AccessPrincipal CurrentPrincipal => AccessPrincipalFactory.FromClaims(User);
+
+    /// <summary>
+    /// Turns an authorization failure into a status. A caller with no standing on the resource is
+    /// refused; a caller asking for something the workflow forbids is told what the rule is.
+    /// </summary>
+    private IActionResult Denied(AccessDenialKind? kind, string? message) =>
+        kind == AccessDenialKind.NotPermitted
+            ? StatusCode(StatusCodes.Status403Forbidden, new { message })
+            : BadRequest(new { message });
 
     [HttpGet("my")]
     public async Task<IActionResult> GetMyRequests(
@@ -79,24 +93,24 @@ public class AccessRequestsController : ControllerBase
     }
 
     [HttpPost("{id:int}/approve")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.ApproveRequest)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Approve(int id, [FromBody] ApproveBody body)
     {
-        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId, body.Note));
+        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentPrincipal, body.Note));
 
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request approved successfully." });
     }
 
     [HttpPost("{id:int}/reject")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.RejectRequest)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Reject(int id, [FromBody] RejectBody body)
     {
-        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentUserId, body.Reason));
+        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentPrincipal, body.Reason));
 
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request rejected." });
     }
 
@@ -104,13 +118,13 @@ public class AccessRequestsController : ControllerBase
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Cancel(int id)
     {
-        var result = await _mediator.Send(new CancelRequestCommand(id, CurrentUserId));
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        var result = await _mediator.Send(new CancelRequestCommand(id, CurrentPrincipal));
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request cancelled." });
     }
 
     [HttpGet("pending")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.ApproveRequest)]
     public async Task<IActionResult> GetPendingApprovals([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
         // Both queues when the caller holds both roles; otherwise the one they hold.

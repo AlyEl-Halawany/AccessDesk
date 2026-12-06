@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.OpenApi.Models;
 using Serilog;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Api.Middleware;
 using AccessDesk.Api.RateLimiting;
 using AccessDesk.Application;
@@ -27,6 +28,10 @@ builder.Host.UseSerilog((context, config) =>
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+
+// Route gates are generated from the same rule book the handlers use, so an endpoint cannot be
+// opened to a role the rule behind it would refuse.
+builder.Services.AddAccessRoutePolicies();
 builder.Services.AddSingleton<DistributedRateLimitPolicy>();
 
 if (!builder.Environment.IsEnvironment("Testing"))
