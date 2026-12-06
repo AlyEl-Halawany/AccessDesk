@@ -2,11 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Infrastructure.Persistence;
@@ -21,21 +18,6 @@ namespace AccessDesk.IntegrationTests;
 /// </summary>
 public class RefreshTokenReuseRevocationTests
 {
-    private sealed class StoreOutageFactory : AccessDeskWebApplicationFactory
-    {
-        public SessionMarkerFailingStore Store { get; } = new();
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            base.ConfigureWebHost(builder);
-            builder.ConfigureServices(services =>
-            {
-                services.RemoveAll<IDistributedStateStore>();
-                services.AddSingleton<IDistributedStateStore>(Store);
-            });
-        }
-    }
-
     private static async Task<JsonElement> LoginAsync(HttpClient client)
     {
         var response = await client.PostAsJsonAsync("/api/auth/login", new
@@ -51,7 +33,7 @@ public class RefreshTokenReuseRevocationTests
     [Fact]
     public async Task A_replayed_refresh_token_still_revokes_the_account_when_the_store_refuses_the_publish()
     {
-        using var factory = new StoreOutageFactory();
+        using var factory = new SessionMarkerOutageFactory();
         var client = factory.CreateClient();
 
         var login = await LoginAsync(client);
