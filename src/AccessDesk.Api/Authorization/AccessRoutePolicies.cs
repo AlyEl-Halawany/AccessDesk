@@ -26,6 +26,7 @@ public static class AccessRoutePolicies
     public const string ManageApplication = "Access:" + nameof(AccessAction.ManageApplication);
     public const string ReadAuditLog = "Access:" + nameof(AccessAction.ReadAuditLog);
     public const string ViewReviewQueue = "Access:" + nameof(AccessAction.ViewReviewQueue);
+    public const string ViewReviewCampaigns = "Access:" + nameof(AccessAction.ViewReviewCampaigns);
     public const string StartReviewCampaign = "Access:" + nameof(AccessAction.StartReviewCampaign);
     public const string ManageSodRules = "Access:" + nameof(AccessAction.ManageSodRules);
     public const string RunJmlOperation = "Access:" + nameof(AccessAction.RunJmlOperation);

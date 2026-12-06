@@ -37,6 +37,9 @@ public enum AccessAction
     /// <summary>May this principal see the review items waiting on them?</summary>
     ViewReviewQueue,
 
+    /// <summary>May this principal see the access review campaigns and their progress?</summary>
+    ViewReviewCampaigns,
+
     /// <summary>May this principal open an access review campaign?</summary>
     StartReviewCampaign,
 

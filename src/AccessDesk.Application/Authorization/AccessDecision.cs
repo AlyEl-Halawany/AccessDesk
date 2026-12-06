@@ -45,6 +45,18 @@ public sealed record AccessDecision
 
     public bool UsedOverride => Override is not null;
 
+    /// <summary>
+    /// Marks an audit entry when this decision was allowed by an administrative override, so the
+    /// bypass is visible in the audit trail rather than being indistinguishable from the ordinary
+    /// path.
+    /// </summary>
+    public string? AnnotateAuditDetails(string? details) =>
+        !UsedOverride
+            ? details
+            : string.IsNullOrWhiteSpace(details)
+                ? $"Administrative override ({Override!.Name})."
+                : $"Administrative override ({Override!.Name}). {details}";
+
     public static AccessDecision Allow(AccessAction action, string policyDescription, string matchedPath, AccessOverride? @override = null) =>
         new(true, action, policyDescription, matchedPath, null, AccessDenialKind.NotPermitted, @override);
 

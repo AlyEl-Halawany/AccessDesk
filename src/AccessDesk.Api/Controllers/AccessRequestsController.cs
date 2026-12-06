@@ -40,9 +40,7 @@ public class AccessRequestsController : ControllerBase
     /// refused; a caller asking for something the workflow forbids is told what the rule is.
     /// </summary>
     private IActionResult Denied(AccessDenialKind? kind, string? message) =>
-        kind == AccessDenialKind.NotPermitted
-            ? StatusCode(StatusCodes.Status403Forbidden, new { message })
-            : BadRequest(new { message });
+        AccessDenialResult.For(kind, message);
 
     [HttpGet("my")]
     public async Task<IActionResult> GetMyRequests(
@@ -166,7 +164,7 @@ public class AccessRequestsController : ControllerBase
     }
 
     [HttpPost("{id:int}/sod-resolve")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ResolveSodConflict)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> ResolveSodConflict(
         int id,
@@ -176,10 +174,20 @@ public class AccessRequestsController : ControllerBase
         [FromServices] INotificationRepository notifications,
         [FromServices] IUnitOfWork unitOfWork,
         [FromServices] ICorrelationContext correlation,
+        [FromServices] IAccessAuthorization authorization,
         CancellationToken ct)
     {
         var request = await requests.GetByIdWithDetailsAsync(id, ct);
         if (request is null) return NotFound();
+
+        // The override is a policy path, not an implicit consequence of the administrator role:
+        // it reaches flagged requests only, never the administrator's own request, and the audit
+        // entry below records that an override was used.
+        var decision = authorization.Authorize(
+            CurrentPrincipal, AccessAction.ResolveSodConflict, AccessRequestResource.From(request));
+
+        if (!decision.IsAllowed)
+            return Denied(decision.DenialKind, decision.DenialReason);
 
         var oldStatus = request.Status.ToString();
         request.ResolveSodConflict(body.Allow, body.Note, CurrentUserId);
@@ -191,9 +199,9 @@ public class AccessRequestsController : ControllerBase
                 EntityTypes.AccessRequest,
                 request.Id,
                 CurrentUserId,
-                details: body.Allow
+                details: decision.AnnotateAuditDetails(body.Allow
                     ? $"Cleared by SecurityAdmin. Note: {body.Note}"
-                    : $"Rejected by SecurityAdmin: {request.RejectionReason}",
+                    : $"Rejected by SecurityAdmin: {request.RejectionReason}"),
                 oldValues: oldStatus,
                 newValues: request.Status.ToString(),
                 accessRequestId: request.Id,

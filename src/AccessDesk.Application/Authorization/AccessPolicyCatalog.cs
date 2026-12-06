@@ -179,6 +179,16 @@ public sealed class AccessPolicyCatalog : IAccessPolicyCatalog
                     Roles.Manager, Roles.SecurityAdmin)));
 
         yield return new AccessPolicy(
+            AccessAction.ViewReviewCampaigns,
+            "Only a security administrator sees every access review campaign.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can see access review campaigns.",
+                    Roles.SecurityAdmin)));
+
+        yield return new AccessPolicy(
             AccessAction.StartReviewCampaign,
             "Only a security administrator opens an access review campaign.",
             new AccessPath(
