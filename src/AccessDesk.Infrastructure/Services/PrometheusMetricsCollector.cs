@@ -39,6 +39,12 @@ public sealed class PrometheusMetricsCollector : IDisposable
 
         _listener.SetMeasurementEventCallback<long>(OnMeasurement);
         _listener.Start();
+
+        // Publish the counters that must be visible from the first scrape at zero, so a worker
+        // that never ran and a worker that stopped are both a readable value rather than a
+        // missing series.
+        foreach (var name in AccessDeskMetrics.AlwaysExportedCounters)
+            _counters[BuildMetricKey(name, default)] = 0;
     }
 
     private void OnMeasurement(Instrument instrument, long measurement, ReadOnlySpan<KeyValuePair<string, object?>> tags, object? state)
