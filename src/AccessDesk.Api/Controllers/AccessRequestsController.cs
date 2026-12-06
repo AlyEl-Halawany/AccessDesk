@@ -1,4 +1,4 @@
-using System.Security.Claims;
+﻿using System.Security.Claims;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -83,8 +83,7 @@ public class AccessRequestsController : ControllerBase
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Approve(int id, [FromBody] ApproveBody body)
     {
-        bool isManager = User.IsInRole(Roles.Manager);
-        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId, isManager));
+        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId));
 
         if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
         return Ok(new { message = "Request approved successfully." });
@@ -95,8 +94,7 @@ public class AccessRequestsController : ControllerBase
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Reject(int id, [FromBody] RejectBody body)
     {
-        bool isManager = User.IsInRole(Roles.Manager);
-        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentUserId, body.Reason, isManager));
+        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentUserId, body.Reason));
 
         if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
         return Ok(new { message = "Request rejected." });

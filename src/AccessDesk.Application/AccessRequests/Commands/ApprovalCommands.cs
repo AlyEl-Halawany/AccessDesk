@@ -1,11 +1,10 @@
-using MediatR;
+﻿using MediatR;
 
 namespace AccessDesk.Application.AccessRequests.Commands;
 
 public record ApproveRequestCommand(
     int RequestId,
-    int ApproverId,
-    bool IsManager   // true = manager step, false = owner step
+    int ApproverId
 ) : IRequest<ApproveRequestResult>;
 
 public record ApproveRequestResult(bool Success, string? ErrorMessage);
@@ -13,8 +12,7 @@ public record ApproveRequestResult(bool Success, string? ErrorMessage);
 public record RejectRequestCommand(
     int RequestId,
     int ApproverId,
-    string Reason,
-    bool IsManager
+    string Reason
 ) : IRequest<RejectRequestResult>;
 
 public record RejectRequestResult(bool Success, string? ErrorMessage);
