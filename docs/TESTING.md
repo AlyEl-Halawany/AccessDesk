@@ -12,7 +12,7 @@ observe.
 
 | Tier | Project | Engine | Proves |
 | --- | --- | --- | --- |
-| Unit | `tests/AccessDesk.UnitTests` | none | rules, state machines, retry policy, handler decisions, serialization |
+| Unit | `tests/AccessDesk.UnitTests` | none | rules, state machines, retry policy, handler decisions, serialization, and the SQL Server schema's delete topology (generated DDL, nothing executed) |
 | Integration (pipeline) | `tests/AccessDesk.IntegrationTests` | EF InMemory, in-process HTTP | the real middleware, auth and authorization pipeline over the real handlers |
 | Contract (seam) | `AccessDesk.IntegrationTests/Oidc`, `MultiInstance/InMemoryDistributedStateStoreTests` | loopback HTTP, an in-memory store | a protocol or an interface behaves as its callers assume |
 | Real relational | `OutboxTransactionTests`, `MultiInstance/*` | SQLite in shared-cache mode | transactions, unique indexes, conditional updates |
@@ -51,6 +51,24 @@ each handler.
 
 `SecondFactorAndDeviceLabelTests` checks the TOTP implementation against the RFC 6238 vectors and
 the device-labelling heuristic.
+
+`Persistence/SqlServerMigrationCascadePathTests` is the schema check, and it is here because this
+is the tier that always runs. It compiles the whole migration history to the DDL a deployment runs
+through the EF design-time migrator (`IMigrator.GenerateScript`, no connection opened), replays
+that script statement by statement, and fails on any statement that leaves a table reachable from
+one parent by more than one cascade path, or a cascade that returns to where it started. That is
+the condition SQL Server states as `Introducing FOREIGN KEY constraint ... may cause cycles or
+multiple cascade paths`, and it is what made every fresh database unbuildable before the fix. Four
+more cases keep the check honest: every declared foreign key in the script must be read, so a
+change in the generator's DDL shape fails instead of passing vacuously; the expected cascade list
+is pinned, so a new cascade is a deliberate edit; the session-owns-its-tokens decision is asserted
+by constraint name; and the model's delete behaviours must match the DDL, so a fixed migration
+cannot be undone by an unchanged configuration.
+
+What it cannot catch: it reads the generated DDL, not SQL Server's verdict on it. It reasons about
+cascade paths, which is the one class of failure that has bitten this schema, and it would not
+notice a constraint the engine rejects for another reason (an index key over the limit, a column
+type it will not accept, a migration that fails on existing rows). Only a real server proves those.
 
 ### Integration (the pipeline)
 
@@ -198,6 +216,7 @@ confirm the failure, revert.
 | Redis behaves as modelled | needs a server; CI has none | skipped everywhere |
 | The API under a real load balancer | needs two processes and a proxy; the harness is one process | untested |
 | `rowversion` semantics | needs SQL Server | covered in CI, skipped locally |
+| A fresh database builds on SQL Server | needs a server, and the gated tests skip where there is none, which is how a cascade defect reached main | the generated DDL is checked for the refusal SQL Server would raise (`SqlServerMigrationCascadePathTests`); the engine's own verdict on the whole script still comes only from CI |
 | A real identity provider | needs a tenant, a client registration and a secret | stub only |
 | A real authenticator app | the tests compute the code with the same helper the verifier uses, so clock agreement is assumed | untested interoperability |
 | A crash between send and receipt commit | needs a process kill at an exact point | reasoned about, not tested; the duplicate-email window is accepted |

@@ -38,6 +38,30 @@ UserSessions 1 --- n RefreshTokens (one family)
      +-- sid claim in every access token issued for this session
 ```
 
+### What a delete removes
+
+The schema has exactly one cascade path into `RefreshTokens`, and it runs through the session:
+
+```
+AspNetUsers  -> UserSessions   ON DELETE CASCADE    a user's sessions go with the user
+UserSessions -> RefreshTokens  ON DELETE CASCADE    a session owns its token family
+AspNetUsers  -> RefreshTokens  ON DELETE NO ACTION  UserId is a copy of the session's user
+```
+
+`RefreshTokens.UserId` is a denormalised copy of the session's user, kept so a token can be found
+and revoked per user without joining through the session. It is a reference, not an ownership edge.
+When it cascaded as well, `RefreshTokens` had two delete paths from `AspNetUsers` and SQL Server
+refused the schema outright (`Introducing FOREIGN KEY constraint ... may cause cycles or multiple
+cascade paths`), so no fresh database could be built at all. The migration that introduced the
+second path is the one that removes the first, and `SqlServerMigrationCascadePathTests` fails on the
+generated DDL if another one appears.
+
+The consequence worth knowing: a refresh token with no `SessionId` (issued before sessions existed)
+has no delete path from `AspNetUsers`. `TokenService` adopts it into a session on its next rotation;
+until then, a hard delete of its user fails on the foreign key instead of quietly leaving the row
+behind. The product never hard-deletes users - the leaver path deactivates and revokes - so this is
+a fail-loud edge, not a live path.
+
 ## Rotation and reuse detection across instances
 
 Rotation is a conditional update. `RefreshToken.Version` is an optimistic concurrency token, so
@@ -118,6 +142,7 @@ knows which vendor is behind it: Entra ID and Okta are both a discovery document
 | A valid id token from a discovery-speaking provider signs in and provisions an account | `OidcSignInIntegrationTests.A_valid_id_token_signs_in_and_provisions_a_linked_account` | A stub provider serving a real discovery document, a real JWKS and RS256-signed tokens over loopback HTTP |
 | A broken signature, wrong audience or expired token is refused | `OidcSignInIntegrationTests` (three cases) | as above |
 | The external endpoint is closed when the provider is off, and local login still works when it is on | `OidcSignInIntegrationTests` (two cases) | as above |
+| Every statement in the migration history leaves at most one cascade path into a table, and the model agrees with the migrations about every delete behaviour | `SqlServerMigrationCascadePathTests` (five cases) | The DDL the SQL Server provider generates from the migrations. No engine runs it; the script is read, not executed |
 
 ### What the two-container proof does not cover
 
