@@ -96,6 +96,23 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
 
         builder.Property(t => t.TokenHash).HasColumnType("char(64)").IsRequired();
         builder.Property(t => t.ReplacedByTokenHash).HasColumnType("char(64)");
+        builder.Property(t => t.RevokedReason).HasMaxLength(64);
+
+        // Rotation is a conditional update on Version: the instance that loses the race gets a
+        // concurrency failure instead of writing a second successor into the same family.
+        builder.Property(t => t.Version).IsConcurrencyToken();
+
+        builder.Ignore(t => t.IsExpired);
+        builder.Ignore(t => t.IsRevoked);
+        builder.Ignore(t => t.IsActive);
+        builder.Ignore(t => t.WasRotated);
+
+        builder.HasOne<UserSession>()
+            .WithMany()
+            .HasForeignKey(t => t.SessionId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(t => t.SessionId);
 
         builder.HasOne(t => t.User)
             .WithMany()
@@ -103,5 +120,31 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(t => t.TokenHash).IsUnique();
+    }
+}
+
+public class UserSessionConfiguration : IEntityTypeConfiguration<UserSession>
+{
+    public void Configure(EntityTypeBuilder<UserSession> builder)
+    {
+        builder.ToTable("UserSessions");
+
+        builder.HasKey(s => s.Id);
+        builder.Property(s => s.Id).ValueGeneratedNever();
+        builder.Property(s => s.DeviceLabel).HasMaxLength(200);
+        builder.Property(s => s.UserAgent).HasMaxLength(512);
+        builder.Property(s => s.IpAddress).HasMaxLength(64);
+        builder.Property(s => s.LastIpAddress).HasMaxLength(64);
+        builder.Property(s => s.RevokedReason).HasMaxLength(64);
+
+        builder.Ignore(s => s.IsActive);
+
+        builder.HasOne(s => s.User)
+            .WithMany()
+            .HasForeignKey(s => s.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The session list is always read per user, newest first.
+        builder.HasIndex(s => new { s.UserId, s.RevokedAt });
     }
 }
