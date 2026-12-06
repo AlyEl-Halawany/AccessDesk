@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
+using AccessDesk.Application.Common.Outbox.Messages;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
@@ -23,7 +25,7 @@ public class ReviewsController : ControllerBase
     private readonly INotificationRepository _notifications;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
-    private readonly IEmailService _email;
+    private readonly IOutbox _outbox;
 
     public ReviewsController(
         AccessDeskDbContext db,
@@ -32,7 +34,7 @@ public class ReviewsController : ControllerBase
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
-        IEmailService email)
+        IOutbox outbox)
     {
         _db = db;
         _reviews = reviews;
@@ -40,7 +42,7 @@ public class ReviewsController : ControllerBase
         _notifications = notifications;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
-        _email = email;
+        _outbox = outbox;
     }
 
     private int CurrentUserId =>
@@ -161,19 +163,20 @@ public class ReviewsController : ControllerBase
                 }, token);
             }
 
+            // The invitations are recorded with the campaign, so a crash after the commit
+            // no longer loses them: the outbox processor retries and deduplicates the sends.
+            foreach (var reviewer in reviewers.Where(r => !string.IsNullOrEmpty(r.Email)))
+            {
+                int count = review.Items.Count(i => i.ReviewerId == reviewer.Id);
+                _outbox.Enqueue(new EmailDispatchRequested(
+                    reviewer.Email!,
+                    reviewer.FullName,
+                    $"Access Review Required: {review.Name}",
+                    $"<p>Hello {reviewer.FirstName},</p><p>You have {count} access item(s) to review in <strong>{review.Name}</strong> by {review.DueDate:yyyy-MM-dd}.</p>"));
+            }
+
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
-
-        foreach (var reviewer in reviewers.Where(r => !string.IsNullOrEmpty(r.Email)))
-        {
-            int count = review.Items.Count(i => i.ReviewerId == reviewer.Id);
-            await _email.SendAsync(
-                reviewer.Email!,
-                reviewer.FullName,
-                $"Access Review Required: {review.Name}",
-                $"<p>Hello {reviewer.FirstName},</p><p>You have {count} access item(s) to review in <strong>{review.Name}</strong> by {review.DueDate:yyyy-MM-dd}.</p>",
-                ct);
-        }
 
         return CreatedAtAction(nameof(GetAll), new { id = review.Id }, new
         {
