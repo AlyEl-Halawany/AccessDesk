@@ -225,7 +225,16 @@ public class JmlController : ControllerBase
                 .ToListAsync(token);
 
             foreach (var refreshToken in tokens)
-                refreshToken.RevokedAt = DateTime.UtcNow;
+                refreshToken.Revoke(DateTime.UtcNow, RefreshTokenRevocationReasons.UserDeactivated);
+
+            // The session rows are what the session list shows and what the access-token
+            // validator consults, so a leaver must not leave live-looking sessions behind.
+            var sessions = await _db.UserSessions
+                .Where(s => s.UserId == user.Id && s.RevokedAt == null)
+                .ToListAsync(token);
+
+            foreach (var session in sessions)
+                session.Revoke(DateTime.UtcNow, SessionRevocationReasons.UserDeactivated, CurrentUserId);
 
             revokedTokenCount = tokens.Count;
             user.Deactivate(CurrentUserId, revokedCount, revokedTokenCount);

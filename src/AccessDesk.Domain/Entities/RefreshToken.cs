@@ -61,3 +61,22 @@ public class RefreshToken : BaseEntity
         Version++;
     }
 }
+
+/// <summary>
+/// Why a refresh token was revoked. Recorded on the row so a presented token can be classified
+/// as a stale client (revoked by sign-out) or as a replay (revoked by rotation).
+/// </summary>
+public static class RefreshTokenRevocationReasons
+{
+    /// <summary>Rotated: replaced by the next token in its family.</summary>
+    public const string Rotated = "Rotated";
+
+    /// <summary>Revoked because its session ended.</summary>
+    public const string SessionEnded = "SessionEnded";
+
+    /// <summary>Revoked because a replay of an earlier token in the family was detected.</summary>
+    public const string ReuseDetected = "ReuseDetected";
+
+    /// <summary>Revoked because the user was deactivated.</summary>
+    public const string UserDeactivated = "UserDeactivated";
+}
