@@ -1,6 +1,7 @@
 ﻿using MediatR;
 using Microsoft.Extensions.Logging;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
@@ -22,7 +23,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
     private readonly IUserDirectory _userDirectory;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
-    private readonly IDomainEventDispatcher _domainEventDispatcher;
+    private readonly IOutbox _outbox;
     private readonly ILogger<SubmitAccessRequestHandler> _logger;
 
     public SubmitAccessRequestHandler(
@@ -34,7 +35,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         IUserDirectory userDirectory,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
-        IDomainEventDispatcher domainEventDispatcher,
+        IOutbox outbox,
         ILogger<SubmitAccessRequestHandler> logger)
     {
         _requests = requests;
@@ -45,7 +46,7 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         _userDirectory = userDirectory;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
-        _domainEventDispatcher = domainEventDispatcher;
+        _outbox = outbox;
         _logger = logger;
     }
 
@@ -74,11 +75,13 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
                     details: $"Blocked by SoD: {conflictNames}",
                     outcome: AuditOutcomes.Blocked,
                     correlationId: _correlation.CorrelationId), token);
+                // The event is recorded in the same transaction as the audit row, so a crash
+                // before anyone acts on it no longer loses it.
+                _outbox.Enqueue(new SodConflictDetectedEvent(
+                    0, cmd.RequesterId, cmd.ApplicationId, cmd.RequestedLevel, true, conflictNames, DateTime.UtcNow));
+
                 await _unitOfWork.SaveChangesAsync(token);
             }, ct);
-
-            await _domainEventDispatcher.DispatchAsync(new SodConflictDetectedEvent(
-                0, cmd.RequesterId, cmd.ApplicationId, cmd.RequestedLevel, true, conflictNames, DateTime.UtcNow), ct);
 
             return new SubmitAccessRequestResult(false, null,
                 $"This request violates separation of duties rules: {conflictNames}", HasSodConflict: true);
