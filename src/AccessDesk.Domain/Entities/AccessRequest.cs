@@ -1,4 +1,4 @@
-using AccessDesk.Domain.Common;
+﻿using AccessDesk.Domain.Common;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Exceptions;
@@ -174,11 +174,15 @@ public class AccessRequest : BaseEntity
             Id, RequesterId, approverId, RejectionReason, isManager, DateTime.UtcNow));
     }
 
-    /// <summary>Employee cancels their own request.</summary>
+    /// <summary>
+    /// Employee cancels their own request. Approved access can be cancelled too: the
+    /// employee gives the access back, and the request leaves the approved set so the
+    /// expiry worker and the "my access" view both stop counting it.
+    /// </summary>
     public void Cancel()
     {
-        if (Status == RequestStatus.Approved || Status == RequestStatus.Rejected
-            || Status == RequestStatus.Cancelled || Status == RequestStatus.Expired)
+        if (Status == RequestStatus.Rejected || Status == RequestStatus.Cancelled
+            || Status == RequestStatus.Expired)
             throw new InvalidStateTransitionException($"Cannot cancel a request with status '{Status}'.");
 
         Status = RequestStatus.Cancelled;
