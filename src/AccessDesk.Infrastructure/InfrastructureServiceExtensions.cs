@@ -12,6 +12,7 @@ using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 using AccessDesk.Infrastructure.BackgroundServices;
+using AccessDesk.Infrastructure.Distributed;
 using AccessDesk.Infrastructure.HealthChecks;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Persistence.Repositories;
@@ -25,6 +26,11 @@ public static class InfrastructureServiceExtensions
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        // --- Shared state (revocation, rate limiting, audit sequencing) ---
+        // Redis when it is configured; the in-process store otherwise, which is correct for a
+        // single instance only and is reported as such by the readiness probe.
+        services.AddDistributedState(configuration);
+
         // --- Database & Unit of Work ---
         services.AddDbContext<AccessDeskDbContext>(options =>
             options.UseSqlServer(
