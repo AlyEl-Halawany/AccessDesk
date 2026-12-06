@@ -66,8 +66,7 @@ public class AccessRequestsController : ControllerBase
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
-        bool isAdmin = User.IsInRole(Roles.SecurityAdmin);
-        var result = await _mediator.Send(new GetRequestByIdQuery(id, CurrentUserId, isAdmin));
+        var result = await _mediator.Send(new GetRequestByIdQuery(id, CurrentPrincipal));
         if (result is null) return NotFound();
         return Ok(result);
     }
@@ -127,9 +126,11 @@ public class AccessRequestsController : ControllerBase
     [Authorize(Policy = AccessRoutePolicies.ApproveRequest)]
     public async Task<IActionResult> GetPendingApprovals([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        // Both queues when the caller holds both roles; otherwise the one they hold.
-        bool includeManagerQueue = User.IsInRole(Roles.Manager);
-        bool includeOwnerQueue = User.IsInRole(Roles.AppOwner);
+        // Both queues when the caller holds both roles; otherwise the one they hold. This selects
+        // which queue to show; the repository still filters both queues by the caller's actual
+        // reporting line and ownership.
+        bool includeManagerQueue = CurrentPrincipal.HasRole(Roles.Manager);
+        bool includeOwnerQueue = CurrentPrincipal.HasRole(Roles.AppOwner);
         var result = await _mediator.Send(
             new GetPendingApprovalsQuery(CurrentUserId, includeManagerQueue, includeOwnerQueue, page, pageSize), ct);
         return Ok(result);

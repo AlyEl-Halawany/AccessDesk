@@ -1,4 +1,5 @@
 ﻿using MediatR;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 
@@ -15,7 +16,12 @@ public record GetPendingApprovalsQuery(
     bool IncludeOwnerQueue,
     int Page = 1,
     int PageSize = 20) : IRequest<PagedResult<AccessRequestDto>>;
-public record GetRequestByIdQuery(int RequestId, int RequestingUserId, bool IsAdmin = false) : IRequest<AccessRequestDto?>;
+/// <summary>
+/// Reads one request for one caller. Whether that caller may see it is answered by the
+/// <see cref="AccessAction.ViewRequest"/> policy against the request itself, not by a role flag
+/// the controller passes in.
+/// </summary>
+public record GetRequestByIdQuery(int RequestId, AccessPrincipal Viewer) : IRequest<AccessRequestDto?>;
 public record PagedResult<T>(IEnumerable<T> Items, int TotalCount, int Page, int PageSize);
 
 /// <summary>Data transfer object for access request data sent to the client.</summary>
