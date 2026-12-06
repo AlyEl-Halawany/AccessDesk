@@ -51,11 +51,18 @@ authorises happens once.
 
 | Signal | Where |
 | --- | --- |
-| `accessdesk_outbox_processed_total` | `/metrics`, incremented per delivered message |
-| `accessdesk_outbox_failed_total` | `/metrics`, incremented per failed attempt |
-| `accessdesk_outbox_dead_lettered_total` | `/metrics`, incremented when a message exhausts its attempts |
+| `accessdesk_outbox_processed` | `/metrics`, incremented per delivered message |
+| `accessdesk_outbox_failed` | `/metrics`, incremented per failed attempt |
+| `accessdesk_outbox_dead_lettered` | `/metrics`, incremented when a message exhausts its attempts |
 | `accessdesk_outbox_lag_seconds` | `/metrics`, gauge: age of the oldest undelivered message |
 | `outbox` check | `/health/ready`, degraded on dead letters or lag over `Outbox:LagThreshold` |
+
+Names are the instrument name with dots replaced by underscores, and there is no `_total`
+suffix. The counters are in-process and only appear once something has been counted, so a fresh
+instance shows nothing until its first cycle. Each instance reports its own numbers; the
+readiness payload is only as fresh as that instance's last completed cycle, which is why the
+outbox table is the authoritative source in an incident (see
+[Failure Modes](FAILURE_MODES.md) entries 3 to 5 and [Runbook](RUNBOOK.md) section 5).
 
 `Outbox:LagThreshold` defaults to five minutes. `Outbox:BatchSize`, `Outbox:PollInterval` and
 `Outbox:LeaseDuration` are configurable the same way.
@@ -83,7 +90,9 @@ that the fake imitates with a lock is exercised against a real relational engine
 ## Deliberate limits
 
 - **No replay endpoint.** A dead-lettered message can be replayed by setting its status back to
-  `Pending` and clearing `AttemptCount`; there is no admin API for it yet.
+  `Pending`; there is no admin API for it yet. The exact statement, which must also clear
+  `LockedBy`, `LockedUntil`, `AttemptCount` and `DeadLetteredAt`, is in
+  [Runbook](RUNBOOK.md) section 5. It is a manual database write and it is not audited.
 - **`EventType` is the CLR type name.** Renaming a message type breaks queued rows, which then
   fail as "no handler registered" and dead-letter rather than being silently dropped.
 - **Claiming costs two round trips per message** (candidate read plus conditional update). Batch
