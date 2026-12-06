@@ -82,15 +82,18 @@ public sealed class AccessPolicyCatalog : IAccessPolicyCatalog
                 "The requester's direct manager approves while the request waits on the manager step.",
                 new AnyRoleRequirement("You do not hold a role that can approve access requests.", Roles.Manager),
                 new RequestStageRequirement("approval", RequestStatus.PendingManager),
-                new DirectManagerOfRequesterRequirement(),
-                new NotRequesterRequirement("Self-approval is prohibited.")),
+                // The self-approval guard is tested before the reporting line, so an employee who
+                // tries to approve their own request is told that, rather than told they are not
+                // their own manager.
+                new NotRequesterRequirement("Self-approval is prohibited."),
+                new DirectManagerOfRequesterRequirement()),
             new AccessPath(
                 OwnerStep,
                 "The owner of the requested application approves while the request waits on the owner step.",
                 new AnyRoleRequirement("You do not hold a role that can approve access requests.", Roles.AppOwner),
                 new RequestStageRequirement("approval", RequestStatus.PendingOwner),
-                new ApplicationOwnerRequirement(),
-                new NotRequesterRequirement("Self-approval is prohibited.")));
+                new NotRequesterRequirement("Self-approval is prohibited."),
+                new ApplicationOwnerRequirement()));
 
         yield return new AccessPolicy(
             AccessAction.RejectRequest,
@@ -101,15 +104,15 @@ public sealed class AccessPolicyCatalog : IAccessPolicyCatalog
                 "The requester's direct manager rejects while the request waits on the manager step.",
                 new AnyRoleRequirement("You do not hold a role that can reject access requests.", Roles.Manager),
                 new RequestStageRequirement("a decision", RequestStatus.PendingManager),
-                new DirectManagerOfRequesterRequirement(),
-                new NotRequesterRequirement("Requesters cannot reject their own requests; cancel instead.")),
+                new NotRequesterRequirement("Requesters cannot reject their own requests; cancel instead."),
+                new DirectManagerOfRequesterRequirement()),
             new AccessPath(
                 OwnerStep,
                 "The owner of the requested application rejects while the request waits on the owner step.",
                 new AnyRoleRequirement("You do not hold a role that can reject access requests.", Roles.AppOwner),
                 new RequestStageRequirement("a decision", RequestStatus.PendingOwner),
-                new ApplicationOwnerRequirement(),
-                new NotRequesterRequirement("Requesters cannot reject their own requests; cancel instead.")));
+                new NotRequesterRequirement("Requesters cannot reject their own requests; cancel instead."),
+                new ApplicationOwnerRequirement()));
 
         // --- Withdrawal and visibility ----------------------------------------------
         yield return new AccessPolicy(

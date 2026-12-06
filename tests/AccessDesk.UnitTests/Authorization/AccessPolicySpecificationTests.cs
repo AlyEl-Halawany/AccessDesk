@@ -75,6 +75,7 @@ public class AccessPolicySpecificationTests
         yield return Row("an employee cannot approve", AccessAction.ApproveRequest, "employee-10", "request-at-manager", false, "do not hold a role");
         yield return Row("a security administrator does not bypass the approval rule", AccessAction.ApproveRequest, "admin-40", "request-at-manager", false, "do not hold a role");
         yield return Row("a requester cannot approve their own request even as a manager", AccessAction.ApproveRequest, "requester-who-manages-10", "request-self-managed", false, "Self-approval");
+        yield return Row("an employee cannot approve their own request even when their manager is somebody else", AccessAction.ApproveRequest, "requester-who-manages-10", "request-at-manager", false, "Self-approval");
         yield return Row("nobody approves a request flagged for separation-of-duties review", AccessAction.ApproveRequest, "manager-20", "request-flagged", false, "not awaiting approval");
         yield return Row("nobody approves a request that is already approved", AccessAction.ApproveRequest, "manager-20", "request-approved", false, "not awaiting approval");
         yield return Row("a manager who also owns the application finishes the owner step", AccessAction.ApproveRequest, "manager-and-owner-50", "request-at-owner-dual", true);
