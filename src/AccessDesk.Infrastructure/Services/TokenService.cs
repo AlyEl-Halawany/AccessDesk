@@ -436,10 +436,6 @@ public class TokenService
 
         user.IncrementTokenVersion();
 
-        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
-        foreach (var session in sessions)
-            await _revocationStore.MarkSessionRevokedAsync(session.Id, ct);
-
         foreach (var session in sessions)
             session.Revoke(now, SessionRevocationReasons.RefreshTokenReuse);
 
@@ -459,7 +455,26 @@ public class TokenService
             correlationId: _correlation.CorrelationId,
             details: $"Refresh token reuse detected. Revoked {sessions.Count} session(s) and {activeTokens.Count} refresh token(s), and rotated TokenVersion to {user.TokenVersion}."));
 
+        // Commit the revocation before publishing it. The rows are what make the revocation
+        // true and the shared entries only make it visible without a query, so a store outage
+        // must not be able to stop the commit: publishing first meant a replay with the store
+        // down threw before the save and left every session of the account alive.
         await _db.SaveChangesAsync(ct);
+
+        try
+        {
+            await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
+            foreach (var session in sessions)
+                await _revocationStore.MarkSessionRevokedAsync(session.Id, ct);
+        }
+        catch (DistributedStateUnavailableException ex)
+        {
+            // Other instances fall back to the committed rows, which already say the sessions
+            // are gone; the cost of the outage is a query per request, not the revocation.
+            _logger.LogWarning(ex,
+                "Reuse revocation for user {UserId} is committed but could not be published to shared state",
+                user.Id);
+        }
 
         _logger.LogWarning(
             "Refresh token reuse detected for user {UserId}; revoked {SessionCount} session(s) and rotated TokenVersion",
