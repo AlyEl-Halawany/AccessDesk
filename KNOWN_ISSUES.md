@@ -6,7 +6,15 @@
 4. **MailHog is optional locally.** If no SMTP server is listening at `localhost:1025`, `/health/ready` reports `smtp: Degraded` and email dispatch logs a warning without blocking access workflows or review campaigns.
 5. **Frontend JavaScript bundle size advisory.** `npm run build` succeeds cleanly with Vite's advisory that the single minified chunk (~838 kB) exceeds 500 kB due to Recharts; route-level `React.lazy()` code splitting can reduce initial bundle size.
 6. **External OIDC provider validation is an abstraction seam.** `IExternalIdentityProvider` and `OidcSettings` define the external IdP contract (`GET /api/auth/providers`), pending binding to a live Entra ID/Okta tenant.
-7. **Historical Compose commit.** Early git commit `e04df7a` contained development-only Compose fallback values; current `docker-compose.yml` requires explicit environment variables. No production secrets exist in the repository.
+7. **Outbox delivery is at-least-once for email.** A crash between a successful SMTP send and the delivery-receipt commit can repeat one email. Notifications are exactly-once because their receipt commits with the row. A transactional email provider with an idempotency key would close the email window.
+8. **No dead-letter replay endpoint.** Dead-lettered outbox messages are visible through `/metrics`, `/health/ready` and the table itself, but replaying one means setting its status back to `Pending` by hand.
+9. **Historical Compose commit.** Early git commit `e04df7a` contained development-only Compose fallback values; current `docker-compose.yml` requires explicit environment variables. No production secrets exist in the repository.
+
+## Verified State (2026-12-07, outbox work)
+
+- `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors (.NET SDK 10.0.404, Linux).
+- `dotnet test AccessDesk.slnx` without SQL Server: 74 unit tests and 28 integration tests passed, 3 skipped (the SQL Server gated ones).
+- The `AddTransactionalOutbox` migration was generated but not applied to a live SQL Server from this host.
 
 ## Verified State (2026-12-03)
 

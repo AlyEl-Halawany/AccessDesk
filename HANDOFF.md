@@ -11,6 +11,7 @@
 - **DONE** — Frontend UX upgrades: `AuditLogPage` hash-chain verification banner, `MyRequestsPage` filtering/sorting/stage stepper, `ApplicationsPage` SoD creation/soft-delete/flagged resolution queue, and updated Playwright E2E + screenshots.
 - **DONE** — Engineering docs: `README.md`, `docs/adr/0001..0006`, `docs/SECURITY_THREAT_MODEL.md`, `docs/RUNBOOK.md`, `docs/TESTING_STRATEGY.md`, `docs/ENGINEERING_REFERENCE.md`, `.github/CODEOWNERS`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
 - **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job; GitHub Actions run `47009078931` passed all 3 jobs on `main`.
+- **DONE** — Transactional outbox: `OutboxMessages` and `OutboxDeliveryReceipts` are written in the same transaction as the state change by `EfUnitOfWork`; `OutboxProcessor` claims with a conditional update, retries with exponential backoff, dead-letters after the attempt budget, and `OutboxHealthCheck` degrades `/health/ready` on lag or dead letters. Review-invitation emails are delivered through it. See `docs/OUTBOX.md`.
 - **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
 - **TODO** — Verify `docker compose --profile observability up --build` on a host with Docker installed.
 
@@ -28,6 +29,11 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 
 ## Verification evidence
 
+- `dotnet build AccessDesk.slnx` (this session, .NET SDK 10.0.404 on Linux): 0 warnings, 0 errors.
+- `dotnet test AccessDesk.slnx` (this session, no SQL Server available): 74 unit tests and 28 integration tests passed, 3 skipped — the pre-existing `SqlServerConcurrencyTests` plus the two `SqlServerOutboxTests`, which need `ACCESSDESK_SQLSERVER_CONNECTION`. Baseline before the outbox work on `fix/review-findings`: 39 unit, 22 integration, 1 skipped.
+- Outbox transaction, dedupe-index and claim tests run against SQLite in-memory (`OutboxTransactionTests`), which is a real relational engine with real transactions; the SQL Server variants are present but skipped here.
+- EF Core migration `AddTransactionalOutbox` generated and reviewed; it has not been applied to a live SQL Server from this host.
+
 - `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors (when offline NuGet vulnerability feed is reachable, `NU1900` does not appear; 0 code warnings/errors).
 - `dotnet test AccessDesk.slnx` (with `ACCESSDESK_SQLSERVER_CONNECTION` targeting `localhost\SQLEXPRESS`): 31 unit tests (including `AuditLog_ComputeHash_MatchesAfterSqlServerUnspecifiedKindRoundTrip`) and 22 integration tests (including `SqlServerConcurrencyTests`, `SecurityBoundaryIntegrationTests`, `AuditIntegrityIntegrationTests`, `GovernanceWorkflowIntegrationTests`) verified.
 - Clean database migration (`dotnet ef database drop --force` + `dotnet ef database update`) verified against `localhost\SQLEXPRESS` (`AccessDeskDb`).
@@ -44,6 +50,7 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 - `tests/AccessDesk.IntegrationTests/` — `WebApplicationFactory` functional, security boundary, audit tamper-detection, and real SQL Server `rowversion` concurrency tests.
 - `frontend/src/` — React 19 SPA (`App.tsx`, `Layout.tsx`, `AuditLogPage.tsx`, `MyRequestsPage.tsx`, `ApplicationsPage.tsx`, `JmlPage.tsx`, etc.).
 - `frontend/e2e/governance-workflow.test.mjs` — Playwright E2E test covering RBAC route guards, multi-stage approvals, and audit chain verification.
+- `docs/OUTBOX.md` — outbox design, idempotency model, and which claim is proven against which engine.
 - `docs/` — `adr/0001..0006`, `SECURITY_THREAT_MODEL.md`, `RUNBOOK.md`, `TESTING_STRATEGY.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
 - `.github/workflows/ci.yml` — backend build/vuln-scan/unit/SQL-integration, frontend typecheck/build, and Playwright E2E jobs.
 
