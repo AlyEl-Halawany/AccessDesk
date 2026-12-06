@@ -1,19 +1,53 @@
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Events;
+using AccessDesk.Infrastructure.Distributed;
 
 namespace AccessDesk.Infrastructure.Persistence;
 
 /// <summary>
 /// The main EF Core database context. Enforces append-only AuditLogs and
 /// seals hash-chained audit rows atomically before persisting.
+/// <para>
+/// The chain is sealed under a lease on a shared lock, not a process-local semaphore, and the
+/// lease is held until the write commits. See <see cref="AuditChainSession"/>.
+/// </para>
 /// </summary>
-public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>
+public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>, IAuditChainLeaseOwner
 {
-    private static readonly SemaphoreSlim AuditChainGate = new(1, 1);
+    private static readonly TimeSpan DefaultAuditChainAcquireTimeout = TimeSpan.FromSeconds(10);
 
-    public AccessDeskDbContext(DbContextOptions<AccessDeskDbContext> options) : base(options) { }
+    private readonly AuditChainSession _auditChain;
+
+    /// <summary>
+    /// Constructor for contexts built by hand in tests. The default gate is process-local, so a
+    /// hand-built context is safe on its own but is not a multi-instance configuration; the
+    /// container-built context takes the configured gate instead.
+    /// </summary>
+    public AccessDeskDbContext(DbContextOptions<AccessDeskDbContext> options)
+        : this(options, DefaultAuditChainGate, Options.Create(new DistributedStateOptions()))
+    {
+    }
+
+    public AccessDeskDbContext(
+        DbContextOptions<AccessDeskDbContext> options,
+        IAuditChainGate auditChainGate,
+        IOptions<DistributedStateOptions> stateOptions)
+        : base(options)
+    {
+        _auditChain = new AuditChainSession(
+            auditChainGate,
+            TimeSpan.FromSeconds(Math.Max(stateOptions.Value.AuditChainAcquireTimeoutSeconds, 1)));
+    }
+
+    private static IAuditChainGate DefaultAuditChainGate { get; } = new DistributedAuditChainGate(
+        InMemoryDistributedStateStore.Shared,
+        new DistributedStateOptions(),
+        NullLogger<DistributedAuditChainGate>.Instance);
 
     public DbSet<Domain.Entities.Application> Applications => Set<Domain.Entities.Application>();
     public DbSet<AccessRequest> AccessRequests => Set<AccessRequest>();
@@ -29,83 +63,29 @@ public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, Applicatio
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         EnsureAuditLogsAppendOnly();
-        SealPendingAuditLogsSync();
-        return base.SaveChanges(acceptAllChangesOnSuccess);
+        return _auditChain.SaveChanges(this, () => base.SaveChanges(acceptAllChangesOnSuccess));
     }
 
-    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public override Task<int> SaveChangesAsync(
+        bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         EnsureAuditLogsAppendOnly();
-
-        var pendingAudits = ChangeTracker.Entries<AuditLog>()
-            .Where(e => e.State == EntityState.Added)
-            .Select(e => e.Entity)
-            .ToList();
-
-        if (pendingAudits.Count == 0)
-            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
-
-        await AuditChainGate.WaitAsync(cancellationToken);
-        try
-        {
-            var last = await AuditLogs
-                .AsNoTracking()
-                .OrderByDescending(a => a.SequenceNumber)
-                .ThenByDescending(a => a.Id)
-                .Select(a => new { a.SequenceNumber, a.RecordHash })
-                .FirstOrDefaultAsync(cancellationToken);
-
-            long nextSeq = (last?.SequenceNumber ?? 0) + 1;
-            string prevHash = last?.RecordHash ?? AuditLog.GenesisHash;
-
-            foreach (var log in pendingAudits)
-            {
-                log.SealChain(nextSeq, prevHash);
-                nextSeq++;
-                prevHash = log.RecordHash;
-            }
-
-            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
-        }
-        finally
-        {
-            AuditChainGate.Release();
-        }
+        return _auditChain.SaveChangesAsync(
+            this, () => base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken), cancellationToken);
     }
 
-    private void SealPendingAuditLogsSync()
+    public Task ReleaseAuditChainLeaseAsync() => _auditChain.ReleaseAuditChainLeaseAsync();
+
+    public override void Dispose()
     {
-        var pendingAudits = ChangeTracker.Entries<AuditLog>()
-            .Where(e => e.State == EntityState.Added)
-            .Select(e => e.Entity)
-            .ToList();
+        _auditChain.ReleaseAuditChainLeaseAsync().GetAwaiter().GetResult();
+        base.Dispose();
+    }
 
-        if (pendingAudits.Count == 0) return;
-
-        AuditChainGate.Wait();
-        try
-        {
-            var last = AuditLogs
-                .AsNoTracking()
-                .OrderByDescending(a => a.SequenceNumber)
-                .ThenByDescending(a => a.Id)
-                .Select(a => new { a.SequenceNumber, a.RecordHash })
-                .FirstOrDefault();
-
-            long nextSeq = (last?.SequenceNumber ?? 0) + 1;
-            string prevHash = last?.RecordHash ?? AuditLog.GenesisHash;
-
-            foreach (var log in pendingAudits)
-            {
-                log.SealChain(nextSeq, prevHash);
-                nextSeq++;
-                prevHash = log.RecordHash;
-            }
-        }
-        finally
-        {
-            AuditChainGate.Release();
-        }
+    public override async ValueTask DisposeAsync()
+    {
+        await _auditChain.ReleaseAuditChainLeaseAsync();
+        await base.DisposeAsync();
     }
 
     private void EnsureAuditLogsAppendOnly()
