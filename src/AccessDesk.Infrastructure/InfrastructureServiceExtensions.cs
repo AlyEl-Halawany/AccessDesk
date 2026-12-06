@@ -173,6 +173,7 @@ public static class InfrastructureServiceExtensions
 
         // --- Application Services ---
         services.AddScoped<TokenService>();
+        services.AddScoped<SessionQueryService>();
 
         // --- Email ---
         services.Configure<SmtpSettings>(configuration.GetSection(SmtpSettings.SectionName));
