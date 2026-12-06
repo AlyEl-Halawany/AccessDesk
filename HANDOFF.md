@@ -13,6 +13,7 @@
 - **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job; GitHub Actions run `47009078931` passed all 3 jobs on `main`.
 - **DONE** — Transactional outbox: `OutboxMessages` and `OutboxDeliveryReceipts` are written in the same transaction as the state change by `EfUnitOfWork`; `OutboxProcessor` claims with a conditional update, retries with exponential backoff, dead-letters after the attempt budget, and `OutboxHealthCheck` degrades `/health/ready` on lag or dead letters. Review-invitation emails are delivered through it. See `docs/OUTBOX.md`.
 - **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
+- **DONE** — Multi-instance readiness: token revocation, rate limiting and audit-chain sequencing now run on shared state (`IDistributedStateStore`, Redis in deployment, in-process store otherwise). The audit chain is sealed under a lease held until the transaction commits. `/health/ready` gains a `distributed_state` check that separates process-local, reachable and unreachable shared state. See `docs/MULTI_INSTANCE.md`.
 - **TODO** — Verify `docker compose --profile observability up --build` on a host with Docker installed.
 
 ## Next task
@@ -22,7 +23,8 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 ## Known issues and limitations
 
 - Docker Desktop is unavailable on this Windows host; `docker-compose.yml` runtime startup is unverified locally.
-- `TokenRevocationStore`, rate limiting, and `AuditChainGate` use in-memory state; horizontal scaling across multiple API instances requires Redis / distributed locks.
+- Shared state is Redis-backed, but the Redis implementation is unverified without a server: `RedisMultiInstanceTests` is skipped unless `ACCESSDESK_REDIS_CONNECTION` is set. The multi-instance guarantees are proven against the in-process store shared by two service containers, which is not Redis.
+- Without `DistributedState:RedisConnectionString` the API still runs, on process-local state; `/health/ready` reports `distributed_state: Degraded` and the deployment must stay single-instance.
 - Hash chaining provides tamper evidence inside SQL Server, not absolute DBA-proof immutability; production requires external WORM/SIEM log retention.
 - `MailKit` email delivery logs a warning and `/health/ready` reports `smtp: Degraded` when MailHog is not running locally; core governance flows remain unaffected.
 - `vite build` reports a chunk-size advisory (~838 kB minified) due to Recharts.
@@ -30,7 +32,8 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 ## Verification evidence
 
 - `dotnet build AccessDesk.slnx` (this session, .NET SDK 10.0.404 on Linux): 0 warnings, 0 errors.
-- `dotnet test AccessDesk.slnx` (this session, no SQL Server available): 74 unit tests and 28 integration tests passed, 3 skipped — the pre-existing `SqlServerConcurrencyTests` plus the two `SqlServerOutboxTests`, which need `ACCESSDESK_SQLSERVER_CONNECTION`. Baseline before the outbox work on `fix/review-findings`: 39 unit, 22 integration, 1 skipped.
+- `dotnet test AccessDesk.slnx` (multi-instance session, no SQL Server, no Redis): 74 unit tests and 48 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). Before the multi-instance work on `feat/transactional-outbox`: 74 unit and 28 integration passed, 3 skipped.
+- `dotnet test AccessDesk.slnx` (outbox session, no SQL Server available): 74 unit tests and 28 integration tests passed, 3 skipped — the pre-existing `SqlServerConcurrencyTests` plus the two `SqlServerOutboxTests`, which need `ACCESSDESK_SQLSERVER_CONNECTION`. Baseline before the outbox work on `fix/review-findings`: 39 unit, 22 integration, 1 skipped.
 - Outbox transaction, dedupe-index and claim tests run against SQLite in-memory (`OutboxTransactionTests`), which is a real relational engine with real transactions; the SQL Server variants are present but skipped here.
 - EF Core migration `AddTransactionalOutbox` generated and reviewed; it has not been applied to a live SQL Server from this host.
 

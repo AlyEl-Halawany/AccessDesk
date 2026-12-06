@@ -20,6 +20,7 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 - Execute multi-step mutations inside `IUnitOfWork.ExecuteInTransactionAsync` with `CancellationToken` async I/O.
 - Never dispatch a domain event from memory after a commit. Raise it on the aggregate, or call `IOutbox.Enqueue` inside the transaction, and let `OutboxProcessor` deliver it. Side effects that can repeat (email, notifications) record an `IDeliveryReceiptStore` receipt keyed by message id.
 - Keep `AuditLog` append-only and SHA-256 hash-chained; never add mutation/deletion paths. Enforce resource-aware authorization at API and handler boundaries.
+- Never keep state that must be consistent across instances in a field, a static, a `ConcurrentDictionary` or a `SemaphoreSlim`. Revocation, rate limiting and audit sequencing go through `IDistributedStateStore` and `IAuditChainGate`; see `docs/MULTI_INSTANCE.md` for the guarantees, the costs and the failure modes.
 - Never commit real secrets, signing keys, or `appsettings.Development.json`. Demo seed data runs only in `Development`.
 
 ## Commands
@@ -32,4 +33,4 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 ## Working agreement
 - Run `dotnet build AccessDesk.slnx` and `dotnet test AccessDesk.slnx` (plus `npm run typecheck` and `npm run build` for frontend edits) before every commit.
 - Make small, focused commits. Update both `AGENTS.md` and `HANDOFF.md` regularly as you work and at the end of every session.
-- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification. `docs/OUTBOX.md` records which outbox claim is proven against real SQL, which against the fake store, and which is unproven.
+- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification. `docs/OUTBOX.md` records which outbox claim is proven against real SQL, which against the fake store, and which is unproven. `docs/MULTI_INSTANCE.md` does the same for the shared-state claims and names what is unproven without a real Redis.
