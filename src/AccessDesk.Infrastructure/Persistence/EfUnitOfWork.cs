@@ -55,6 +55,13 @@ public class EfUnitOfWork : IUnitOfWork
         {
             if (transaction is not null)
                 await transaction.DisposeAsync();
+
+            // The audit-chain lease is taken when the first audit row is sealed and is kept
+            // until here on purpose: releasing it at save time would let a second instance
+            // read the chain head before this transaction committed, which is exactly how the
+            // chain used to fork.
+            if (_db is IAuditChainLeaseOwner leaseOwner)
+                await leaseOwner.ReleaseAuditChainLeaseAsync();
         }
     }
 

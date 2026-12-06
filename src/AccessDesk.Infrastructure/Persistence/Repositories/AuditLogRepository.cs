@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using AccessDesk.Domain.Common;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 
@@ -56,63 +57,7 @@ public class AuditLogRepository : IAuditLogRepository
             .ThenBy(l => l.Id)
             .ToListAsync(ct);
 
-        if (records.Count == 0)
-            return new AuditIntegrityReport(true, 0, null, null, null);
-
-        long expectedSequence = 1;
-        string expectedPreviousHash = AuditLog.GenesisHash;
-        // Rows sealed before the v2 canonical format still verify against the legacy payload,
-        // but only up to the first v2 row: from there on a legacy hash is not accepted, so a
-        // field-boundary forgery cannot hide in the part of the chain written after the fix.
-        var legacyFormatAllowed = true;
-        var legacyFormatRecords = 0;
-
-        foreach (var record in records)
-        {
-            if (record.SequenceNumber != expectedSequence)
-            {
-                return new AuditIntegrityReport(
-                    false,
-                    records.Count,
-                    record.Id,
-                    record.SequenceNumber,
-                    $"Sequence gap or reordering detected: expected {expectedSequence}, found {record.SequenceNumber}.");
-            }
-
-            if (!string.Equals(record.PreviousHash, expectedPreviousHash, StringComparison.Ordinal))
-            {
-                return new AuditIntegrityReport(
-                    false,
-                    records.Count,
-                    record.Id,
-                    record.SequenceNumber,
-                    "PreviousHash mismatch detected (possible deletion or reordering).");
-            }
-
-            if (string.Equals(record.RecordHash, record.ComputeHash(), StringComparison.Ordinal))
-            {
-                legacyFormatAllowed = false;
-            }
-            else if (legacyFormatAllowed
-                     && string.Equals(record.RecordHash, record.ComputeLegacyHash(), StringComparison.Ordinal))
-            {
-                legacyFormatRecords++;
-            }
-            else
-            {
-                return new AuditIntegrityReport(
-                    false,
-                    records.Count,
-                    record.Id,
-                    record.SequenceNumber,
-                    "RecordHash mismatch detected (audit payload was modified after creation).");
-            }
-
-            expectedSequence++;
-            expectedPreviousHash = record.RecordHash;
-        }
-
-        return new AuditIntegrityReport(true, records.Count, null, null, null, legacyFormatRecords);
+        return AuditChainVerifier.Verify(records);
     }
 
     public async Task SaveChangesAsync(CancellationToken ct = default)
