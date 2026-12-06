@@ -39,6 +39,14 @@ public interface IDistributedStateStore
 
     Task<string?> GetStringAsync(string key, CancellationToken ct = default);
 
+    /// <summary>
+    /// Reads several keys in one round trip, so a caller that needs more than one answer per
+    /// request does not pay one round trip per answer. Every requested key is present in the
+    /// result; the value is null when the key does not exist.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string?>> GetStringsAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default);
+
     Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default);
 
     /// <summary>Sets the key only when it does not already exist. This is lock acquisition.</summary>

@@ -19,7 +19,38 @@ public interface ITokenRevocationStore
     /// reached, so a caller never reports a revocation that did not propagate.
     /// </summary>
     Task SetMinimumValidTokenVersionAsync(int userId, int tokenVersion, CancellationToken ct = default);
+
+    /// <summary>
+    /// Everything access-token validation needs, resolved in one round trip: the minimum token
+    /// version for the user and whether the token's session is still usable. A token issued
+    /// before sessions existed has no session id, and only the version applies to it.
+    /// </summary>
+    Task<AccessTokenState> GetAccessTokenStateAsync(
+        int userId, Guid? sessionId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that a session exists in shared state, so validation of its access tokens is a
+    /// cache hit rather than a database read. Best effort: a miss costs a query, not a decision.
+    /// </summary>
+    Task MarkSessionActiveAsync(Guid sessionId, TimeSpan timeToLive, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that a session has ended. Throws
+    /// <see cref="DistributedStateUnavailableException"/> when the shared store cannot be
+    /// reached, so a caller never reports "session ended" while other instances still accept it.
+    /// </summary>
+    Task MarkSessionRevokedAsync(Guid sessionId, CancellationToken ct = default);
 }
+
+/// <summary>
+/// The answers an access token needs from shared state. <see cref="MinimumTokenVersion"/> is the
+/// lowest token version the user may present; <see cref="SessionActive"/> is false once the
+/// token's session has ended, on any instance.
+/// </summary>
+public readonly record struct AccessTokenState(
+    int MinimumTokenVersion,
+    bool SessionActive,
+    string? SessionRevokedReason);
 
 /// <summary>Provides the correlation ID for the active request or background job.</summary>
 public interface ICorrelationContext

@@ -51,6 +51,19 @@ public sealed class InMemoryDistributedStateStore : IDistributedStateStore
         }
     }
 
+    public Task<IReadOnlyDictionary<string, string?>> GetStringsAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var result = new Dictionary<string, string?>(keys.Count, StringComparer.Ordinal);
+            foreach (var key in keys)
+                result[key] = Read(key)?.Value;
+
+            return Task.FromResult<IReadOnlyDictionary<string, string?>>(result);
+        }
+    }
+
     public Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default)
     {
         lock (_gate)

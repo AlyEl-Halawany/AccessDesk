@@ -164,6 +164,9 @@ public sealed class UnavailableDistributedStateStore : IDistributedStateStore
 
     public Task<string?> GetStringAsync(string key, CancellationToken ct = default) => throw Down();
 
+    public Task<IReadOnlyDictionary<string, string?>> GetStringsAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default) => throw Down();
+
     public Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default)
         => throw Down();
 

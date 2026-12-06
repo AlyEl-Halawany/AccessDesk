@@ -27,6 +27,9 @@ namespace AccessDesk.Infrastructure.Services;
 public class TokenRevocationStore : ITokenRevocationStore
 {
     private const string KeyPrefix = "auth:token-version:";
+    private const string SessionKeyPrefix = "auth:session:";
+    private const string SessionActiveMarker = "active";
+    private const string SessionRevokedMarker = "revoked";
 
     private readonly IDistributedStateStore _store;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -86,6 +89,103 @@ public class TokenRevocationStore : ITokenRevocationStore
         await _store.SetStringAsync(
             key, tokenVersion.ToString(CultureInfo.InvariantCulture), _entryTtl, ct);
     }
+
+    public async Task<AccessTokenState> GetAccessTokenStateAsync(
+        int userId, Guid? sessionId, CancellationToken ct = default)
+    {
+        var versionKey = KeyPrefix + userId.ToString(CultureInfo.InvariantCulture);
+        var sessionKey = sessionId is { } id ? SessionKeyPrefix + id.ToString("N") : null;
+
+        var keys = sessionKey is null ? [versionKey] : new[] { versionKey, sessionKey };
+
+        IReadOnlyDictionary<string, string?>? shared = null;
+        try
+        {
+            // One round trip for both answers: the hot path of every authenticated request.
+            shared = await _store.GetStringsAsync(keys, ct);
+        }
+        catch (DistributedStateUnavailableException ex)
+        {
+            _logger.LogWarning(ex,
+                "Shared state is unavailable while validating a token for user {UserId}; falling back to SQL",
+                userId);
+        }
+
+        var minimumVersion = await ResolveMinimumVersionAsync(userId, shared, versionKey, ct);
+
+        // A token issued before sessions existed carries no session id; the version alone
+        // decides, which is what kept it valid before this change.
+        if (sessionId is null || sessionKey is null)
+            return new AccessTokenState(minimumVersion, true, null);
+
+        var marker = shared is null ? null : shared[sessionKey];
+        if (string.Equals(marker, SessionRevokedMarker, StringComparison.Ordinal))
+            return new AccessTokenState(minimumVersion, false, "revoked");
+        if (string.Equals(marker, SessionActiveMarker, StringComparison.Ordinal))
+            return new AccessTokenState(minimumVersion, true, null);
+
+        var (isActive, reason) = await ReadSessionFromSqlAsync(sessionId.Value, ct);
+        await TryCacheAsync(sessionKey, isActive ? SessionActiveMarker : SessionRevokedMarker, ct);
+
+        return new AccessTokenState(minimumVersion, isActive, reason);
+    }
+
+    public Task MarkSessionActiveAsync(Guid sessionId, TimeSpan timeToLive, CancellationToken ct = default)
+        => _store.SetStringAsync(SessionKey(sessionId), SessionActiveMarker, timeToLive, ct);
+
+    public Task MarkSessionRevokedAsync(Guid sessionId, CancellationToken ct = default)
+        => _store.SetStringAsync(SessionKey(sessionId), SessionRevokedMarker, _entryTtl, ct);
+
+    private async Task<int> ResolveMinimumVersionAsync(
+        int userId,
+        IReadOnlyDictionary<string, string?>? shared,
+        string versionKey,
+        CancellationToken ct)
+    {
+        var cached = shared is null ? null : shared[versionKey];
+        if (int.TryParse(cached, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cachedVersion))
+            return cachedVersion;
+
+        var (minimumVersion, isActive) = await ReadFromSqlAsync(userId, ct);
+        var resolved = isActive ? minimumVersion : int.MaxValue;
+        await TryCacheAsync(versionKey, resolved.ToString(CultureInfo.InvariantCulture), ct);
+        return resolved;
+    }
+
+    private async Task TryCacheAsync(string key, string value, CancellationToken ct)
+    {
+        try
+        {
+            await _store.SetStringAsync(key, value, _entryTtl, ct);
+        }
+        catch (DistributedStateUnavailableException)
+        {
+            // Serving the SQL answer is correct; only the cache write is lost.
+        }
+    }
+
+    private async Task<(bool IsActive, string? Reason)> ReadSessionFromSqlAsync(Guid sessionId, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
+        var session = await db.UserSessions
+            .AsNoTracking()
+            .Where(s => s.Id == sessionId)
+            .Select(s => new { s.RevokedAt, s.ExpiresAt, s.RevokedReason })
+            .FirstOrDefaultAsync(ct);
+
+        // A session id that has no row is not a session this deployment ever issued, so the
+        // token that carries it is not usable.
+        if (session is null)
+            return (false, "unknown-session");
+
+        if (session.RevokedAt is not null)
+            return (false, session.RevokedReason);
+
+        return (session.ExpiresAt > DateTime.UtcNow, null);
+    }
+
+    private static string SessionKey(Guid sessionId) => SessionKeyPrefix + sessionId.ToString("N");
 
     private async Task<(int MinimumVersion, bool IsActive)> ReadFromSqlAsync(int userId, CancellationToken ct)
     {

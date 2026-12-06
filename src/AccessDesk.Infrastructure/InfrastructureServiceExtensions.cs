@@ -118,6 +118,7 @@ public static class InfrastructureServiceExtensions
                 {
                     var subClaim = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
                     var tvClaim = context.Principal?.FindFirstValue(TokenService.TokenVersionClaim);
+                    var sidClaim = context.Principal?.FindFirstValue(TokenService.SessionIdClaim);
 
                     if (!int.TryParse(subClaim, out var userId) || !int.TryParse(tvClaim, out var tokenVersion))
                     {
@@ -125,12 +126,16 @@ public static class InfrastructureServiceExtensions
                         return;
                     }
 
+                    // A token issued before sessions existed has no sid and is checked against
+                    // the token version alone, which is what it was issued under.
+                    Guid? sessionId = Guid.TryParse(sidClaim, out var parsedSessionId) ? parsedSessionId : null;
+
                     var store = context.HttpContext.RequestServices.GetRequiredService<ITokenRevocationStore>();
-                    int minValidVersion;
+                    AccessTokenState state;
                     try
                     {
-                        minValidVersion = await store.GetMinimumValidTokenVersionAsync(
-                            userId, context.HttpContext.RequestAborted);
+                        state = await store.GetAccessTokenStateAsync(
+                            userId, sessionId, context.HttpContext.RequestAborted);
                     }
                     catch (Exception)
                     {
@@ -141,9 +146,15 @@ public static class InfrastructureServiceExtensions
                         return;
                     }
 
-                    if (tokenVersion < minValidVersion)
+                    if (tokenVersion < state.MinimumTokenVersion)
                     {
                         context.Fail("Access token has been revoked.");
+                        return;
+                    }
+
+                    if (sessionId is not null && !state.SessionActive)
+                    {
+                        context.Fail("The session this token belongs to has ended.");
                     }
                 }
             };
