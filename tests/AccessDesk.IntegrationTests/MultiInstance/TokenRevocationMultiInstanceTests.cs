@@ -23,6 +23,7 @@ public class TokenRevocationMultiInstanceTests
         await using var harness = await TwoInstanceHarness.CreateAsync(configureServices: services =>
         {
             services.AddDbContext<AccessDeskDbContext>(options => options.UseInMemoryDatabase(databaseName));
+            services.AddScoped<DbContext>(provider => provider.GetRequiredService<AccessDeskDbContext>());
             services.AddScoped<ITokenRevocationStore, TokenRevocationStore>();
         });
 
@@ -76,6 +77,7 @@ public class TokenRevocationMultiInstanceTests
         await using var harness = await TwoInstanceHarness.CreateAsync(configureServices: services =>
         {
             services.AddDbContext<AccessDeskDbContext>(options => options.UseInMemoryDatabase(databaseName));
+            services.AddScoped<DbContext>(provider => provider.GetRequiredService<AccessDeskDbContext>());
             services.AddScoped<ITokenRevocationStore, TokenRevocationStore>();
         });
 
@@ -122,6 +124,8 @@ public class TokenRevocationMultiInstanceTests
             configureServices: services =>
             {
                 services.AddDbContext<AccessDeskDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                // The revocation store resolves DbContext, so point it at the database this test seeds.
+                services.AddScoped<DbContext>(provider => provider.GetRequiredService<AccessDeskDbContext>());
                 services.AddScoped<ITokenRevocationStore, TokenRevocationStore>();
             });
 

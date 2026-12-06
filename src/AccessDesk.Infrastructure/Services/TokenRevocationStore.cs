@@ -4,8 +4,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Domain.Entities;
 using AccessDesk.Infrastructure.Distributed;
-using AccessDesk.Infrastructure.Persistence;
 
 namespace AccessDesk.Infrastructure.Services;
 
@@ -167,8 +167,8 @@ public class TokenRevocationStore : ITokenRevocationStore
     private async Task<(bool IsActive, string? Reason)> ReadSessionFromSqlAsync(Guid sessionId, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
-        var session = await db.UserSessions
+        var db = scope.ServiceProvider.GetRequiredService<DbContext>();
+        var session = await db.Set<UserSession>()
             .AsNoTracking()
             .Where(s => s.Id == sessionId)
             .Select(s => new { s.RevokedAt, s.ExpiresAt, s.RevokedReason })
@@ -190,8 +190,8 @@ public class TokenRevocationStore : ITokenRevocationStore
     private async Task<(int MinimumVersion, bool IsActive)> ReadFromSqlAsync(int userId, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
-        var user = await db.Users
+        var db = scope.ServiceProvider.GetRequiredService<DbContext>();
+        var user = await db.Set<ApplicationUser>()
             .AsNoTracking()
             .Where(u => u.Id == userId)
             .Select(u => new { u.TokenVersion, u.DeactivatedAt })

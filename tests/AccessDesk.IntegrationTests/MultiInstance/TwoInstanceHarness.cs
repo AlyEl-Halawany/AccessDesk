@@ -3,6 +3,7 @@ using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Infrastructure.Distributed;
 using AccessDesk.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,12 +12,18 @@ using Microsoft.Extensions.Logging;
 namespace AccessDesk.IntegrationTests.MultiInstance;
 
 /// <summary>
-/// A context that maps only the audit table, so the production save path
-/// (<see cref="AuditChainSession"/> and <see cref="AuditChainSealer"/>) can be driven against a
-/// real relational engine on a machine with no SQL Server. It owns its model, but the sealing,
-/// the lease and the release-after-commit ordering are the shipping code.
+/// A context that maps the audit table, the Identity user and the session tables, so the
+/// production save path (<see cref="AuditChainSession"/> and <see cref="AuditChainSealer"/>) and
+/// the production token service can be driven against a real relational engine on a machine
+/// with no SQL Server. It owns its model, but the sealing, the lease, the conditional rotation
+/// and the release-after-commit ordering are the shipping code.
+/// <para>
+/// It deliberately does not use <c>AccessDeskDbContext</c>: that model carries SQL Server column
+/// types (<c>nvarchar(max)</c>) that SQLite cannot create, and the point here is a real engine,
+/// not the production schema.
+/// </para>
 /// </summary>
-public sealed class AuditChainProbeContext : DbContext, IAuditChainLeaseOwner
+public sealed class AuditChainProbeContext : IdentityDbContext<ApplicationUser, ApplicationRole, int>, IAuditChainLeaseOwner
 {
     private readonly AuditChainSession _auditChain;
 
@@ -33,6 +40,10 @@ public sealed class AuditChainProbeContext : DbContext, IAuditChainLeaseOwner
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
+    public DbSet<UserSession> UserSessions => Set<UserSession>();
+
     public override Task<int> SaveChangesAsync(
         bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
         => _auditChain.SaveChangesAsync(
@@ -42,12 +53,51 @@ public sealed class AuditChainProbeContext : DbContext, IAuditChainLeaseOwner
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        base.OnModelCreating(builder);
+
         builder.Entity<AuditLog>(entity =>
         {
             entity.ToTable("AuditLogs");
             entity.HasKey(log => log.Id);
             entity.Ignore(log => log.Actor);
             entity.Ignore(log => log.AccessRequest);
+        });
+
+        builder.Entity<ApplicationUser>(entity =>
+        {
+            // Only what the token service touches: the user row, its version and its state.
+            entity.Ignore(user => user.Manager);
+            entity.Ignore(user => user.DirectReports);
+            entity.Ignore(user => user.SubmittedRequests);
+            entity.Ignore(user => user.Notifications);
+        });
+
+        builder.Entity<RefreshToken>(entity =>
+        {
+            entity.ToTable("RefreshTokens");
+            entity.HasKey(token => token.Id);
+            entity.Ignore(token => token.IsExpired);
+            entity.Ignore(token => token.IsRevoked);
+            entity.Ignore(token => token.IsActive);
+            entity.Ignore(token => token.WasRotated);
+            entity.Property(token => token.Version).IsConcurrencyToken();
+            entity.HasOne<UserSession>()
+                .WithMany()
+                .HasForeignKey(token => token.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(token => token.TokenHash).IsUnique();
+        });
+
+        builder.Entity<UserSession>(entity =>
+        {
+            entity.ToTable("UserSessions");
+            entity.HasKey(session => session.Id);
+            entity.Property(session => session.Id).ValueGeneratedNever();
+            entity.Ignore(session => session.IsActive);
+            entity.HasOne(session => session.User)
+                .WithMany()
+                .HasForeignKey(session => session.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }
