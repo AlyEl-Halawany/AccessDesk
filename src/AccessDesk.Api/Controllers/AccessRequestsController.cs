@@ -83,7 +83,7 @@ public class AccessRequestsController : ControllerBase
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Approve(int id, [FromBody] ApproveBody body)
     {
-        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId));
+        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId, body.Note));
 
         if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
         return Ok(new { message = "Request approved successfully." });

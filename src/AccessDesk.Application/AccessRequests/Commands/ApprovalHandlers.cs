@@ -84,6 +84,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
                 EntityTypes.AccessRequest,
                 request.Id,
                 cmd.ApproverId,
+                details: string.IsNullOrWhiteSpace(cmd.Note) ? null : $"Note: {cmd.Note.Trim()}",
                 oldValues: oldStatus,
                 newValues: request.Status.ToString(),
                 accessRequestId: request.Id,

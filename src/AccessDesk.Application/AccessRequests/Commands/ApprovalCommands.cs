@@ -4,7 +4,8 @@ namespace AccessDesk.Application.AccessRequests.Commands;
 
 public record ApproveRequestCommand(
     int RequestId,
-    int ApproverId
+    int ApproverId,
+    string? Note = null
 ) : IRequest<ApproveRequestResult>;
 
 public record ApproveRequestResult(bool Success, string? ErrorMessage);

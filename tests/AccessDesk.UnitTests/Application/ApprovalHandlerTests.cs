@@ -85,6 +85,23 @@ public class ApprovalHandlerTests
     }
 
     [Fact]
+    public async Task Approve_WithNote_StoresTheNoteOnTheAuditRecord()
+    {
+        var req = BuildRequest(requesterId: 10, managerId: 20);
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
+
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(
+            new ApproveRequestCommand(1, ApproverId: 20, Note: "  Approved for the Q4 migration.  "), CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        _auditLogs.Verify(a => a.AddAsync(
+            It.Is<AuditLog>(l => l.Details != null && l.Details.Contains("Approved for the Q4 migration.")),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Reject_WhenOwnerRejectsWithReason_TransitionsAndNotifies()
     {
         var req = BuildRequest(requesterId: 10, managerId: 20, ownerId: 30);
