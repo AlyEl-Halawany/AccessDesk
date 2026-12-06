@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 
@@ -61,6 +61,11 @@ public class AuditLogRepository : IAuditLogRepository
 
         long expectedSequence = 1;
         string expectedPreviousHash = AuditLog.GenesisHash;
+        // Rows sealed before the v2 canonical format still verify against the legacy payload,
+        // but only up to the first v2 row: from there on a legacy hash is not accepted, so a
+        // field-boundary forgery cannot hide in the part of the chain written after the fix.
+        var legacyFormatAllowed = true;
+        var legacyFormatRecords = 0;
 
         foreach (var record in records)
         {
@@ -84,8 +89,16 @@ public class AuditLogRepository : IAuditLogRepository
                     "PreviousHash mismatch detected (possible deletion or reordering).");
             }
 
-            var expectedHash = record.ComputeHash();
-            if (!string.Equals(record.RecordHash, expectedHash, StringComparison.Ordinal))
+            if (string.Equals(record.RecordHash, record.ComputeHash(), StringComparison.Ordinal))
+            {
+                legacyFormatAllowed = false;
+            }
+            else if (legacyFormatAllowed
+                     && string.Equals(record.RecordHash, record.ComputeLegacyHash(), StringComparison.Ordinal))
+            {
+                legacyFormatRecords++;
+            }
+            else
             {
                 return new AuditIntegrityReport(
                     false,
@@ -99,7 +112,7 @@ public class AuditLogRepository : IAuditLogRepository
             expectedPreviousHash = record.RecordHash;
         }
 
-        return new AuditIntegrityReport(true, records.Count, null, null, null);
+        return new AuditIntegrityReport(true, records.Count, null, null, null, legacyFormatRecords);
     }
 
     public async Task SaveChangesAsync(CancellationToken ct = default)

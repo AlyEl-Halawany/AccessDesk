@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using AccessDesk.Domain.Common;
@@ -17,6 +17,12 @@ namespace AccessDesk.Domain.Entities;
 public class AuditLog : BaseEntity
 {
     public const string GenesisHash = "GENESIS";
+
+    /// <summary>
+    /// Canonical payload format for every record sealed from now on. v2 length-prefixes each
+    /// field, so a separator inside free text can no longer shift the field boundaries.
+    /// </summary>
+    public const string HashFormatV2 = "v2";
 
     /// <summary>Who performed the action. Null means a system/background process did it.</summary>
     public int? ActorId { get; set; }
@@ -98,15 +104,42 @@ public class AuditLog : BaseEntity
         RecordHash = ComputeHash();
     }
 
+    /// <summary>
+    /// Hash of this record in the current canonical format.
+    /// </summary>
     public string ComputeHash()
     {
-        var utcTimestamp = Timestamp.Kind == DateTimeKind.Local
-            ? Timestamp.ToUniversalTime()
-            : DateTime.SpecifyKind(Timestamp, DateTimeKind.Utc);
-        var ts = utcTimestamp.ToString("O", CultureInfo.InvariantCulture);
+        var builder = new StringBuilder();
+        builder.Append(HashFormatV2).Append(';');
+
+        AppendField(builder, SequenceNumber.ToString(CultureInfo.InvariantCulture));
+        AppendField(builder, CanonicalTimestamp());
+        AppendField(builder, ActorId?.ToString(CultureInfo.InvariantCulture) ?? "system");
+        AppendField(builder, Action);
+        AppendField(builder, EntityType);
+        AppendField(builder, EntityId.ToString(CultureInfo.InvariantCulture));
+        AppendField(builder, Outcome);
+        AppendField(builder, CorrelationId);
+        AppendField(builder, OldValues);
+        AppendField(builder, NewValues);
+        AppendField(builder, Details);
+        AppendField(builder, AccessRequestId?.ToString(CultureInfo.InvariantCulture));
+        AppendField(builder, PreviousHash);
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+
+    /// <summary>
+    /// Hash of this record in the pre-v2 canonical format, where fields were joined with '|'
+    /// and never escaped. A '|' inside a free-text field therefore shifted every following
+    /// boundary, so two different payloads could hash the same. Kept only so records sealed
+    /// before the format change can still be verified.
+    /// </summary>
+    public string ComputeLegacyHash()
+    {
         var canonical = string.Join("|",
             SequenceNumber.ToString(CultureInfo.InvariantCulture),
-            ts,
+            CanonicalTimestamp(),
             ActorId?.ToString(CultureInfo.InvariantCulture) ?? "system",
             Action,
             EntityType,
@@ -120,5 +153,19 @@ public class AuditLog : BaseEntity
             PreviousHash);
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+    }
+
+    private string CanonicalTimestamp()
+    {
+        var utcTimestamp = Timestamp.Kind == DateTimeKind.Local
+            ? Timestamp.ToUniversalTime()
+            : DateTime.SpecifyKind(Timestamp, DateTimeKind.Utc);
+        return utcTimestamp.ToString("O", CultureInfo.InvariantCulture);
+    }
+
+    private static void AppendField(StringBuilder builder, string? value)
+    {
+        var text = value ?? string.Empty;
+        builder.Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(text);
     }
 }
