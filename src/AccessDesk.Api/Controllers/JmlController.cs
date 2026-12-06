@@ -244,7 +244,7 @@ public class JmlController : ControllerBase
         }, ct);
 
         // Immediately invalidate active stateless JWTs in the revocation cache
-        _revocationStore.SetMinimumValidTokenVersion(user.Id, int.MaxValue);
+        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, int.MaxValue, ct);
 
         return Ok(new
         {

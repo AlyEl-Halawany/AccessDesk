@@ -120,7 +120,7 @@ public class TokenService
                 token.RevokedAt = DateTime.UtcNow;
 
             stored.User.IncrementTokenVersion();
-            _revocationStore.SetMinimumValidTokenVersion(stored.UserId, stored.User.TokenVersion);
+            await _revocationStore.SetMinimumValidTokenVersionAsync(stored.UserId, stored.User.TokenVersion, ct);
 
             _db.AuditLogs.Add(AuditLog.Create(
                 AuditActions.TokenReuseDetected,

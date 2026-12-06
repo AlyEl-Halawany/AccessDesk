@@ -148,3 +148,38 @@ public sealed class TwoInstanceHarness : IAsyncDisposable
         await _keepAlive.DisposeAsync();
     }
 }
+
+/// <summary>
+/// A store whose backend is down. Used to check that each caller degrades the way it says it
+/// does when Redis cannot be reached.
+/// </summary>
+public sealed class UnavailableDistributedStateStore : IDistributedStateStore
+{
+    private static DistributedStateUnavailableException Down()
+        => new("The shared state store is unavailable (test double).");
+
+    public string BackendName => "unavailable";
+
+    public bool IsSharedAcrossProcesses => true;
+
+    public Task<string?> GetStringAsync(string key, CancellationToken ct = default) => throw Down();
+
+    public Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default)
+        => throw Down();
+
+    public Task<bool> SetStringIfAbsentAsync(string key, string value, TimeSpan timeToLive, CancellationToken ct = default)
+        => throw Down();
+
+    public Task<bool> DeleteAsync(string key, CancellationToken ct = default) => throw Down();
+
+    public Task<bool> DeleteIfValueMatchesAsync(string key, string expectedValue, CancellationToken ct = default)
+        => throw Down();
+
+    public Task<bool> ExtendIfValueMatchesAsync(string key, string expectedValue, TimeSpan timeToLive, CancellationToken ct = default)
+        => throw Down();
+
+    public Task<FixedWindowPermit> IncrementFixedWindowAsync(string key, int permitLimit, TimeSpan window, CancellationToken ct = default)
+        => throw Down();
+
+    public Task<bool> PingAsync(CancellationToken ct = default) => throw Down();
+}

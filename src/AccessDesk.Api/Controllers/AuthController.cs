@@ -41,7 +41,7 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("login")]
     [ProducesResponseType(typeof(LoginResponse), 200)]
     [ProducesResponseType(401)]
-    public async Task<IActionResult> Login([FromBody] LoginRequest request)
+    public async Task<IActionResult> Login([FromBody] LoginRequest request, CancellationToken ct)
     {
         var user = await _userManager.FindByEmailAsync(request.Email);
         if (user is null || !user.IsActive)
@@ -56,7 +56,7 @@ public class AuthController : ControllerBase
             return Unauthorized(new { message = "Invalid credentials." });
         }
 
-        _revocationStore.SetMinimumValidTokenVersion(user.Id, user.TokenVersion);
+        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
 
         var accessToken = await _tokenService.CreateAccessTokenAsync(user);
         var refreshToken = await _tokenService.CreateRefreshTokenAsync(user);
@@ -96,7 +96,7 @@ public class AuthController : ControllerBase
     /// <summary>Immediately invalidates all active access JWTs for the current user.</summary>
     [HttpPost("revoke-sessions")]
     [Authorize]
-    public async Task<IActionResult> RevokeSessions()
+    public async Task<IActionResult> RevokeSessions(CancellationToken ct)
     {
         var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         var user = await _userManager.FindByIdAsync(userId.ToString());
@@ -104,7 +104,7 @@ public class AuthController : ControllerBase
 
         user.IncrementTokenVersion();
         await _userManager.UpdateAsync(user);
-        _revocationStore.SetMinimumValidTokenVersion(user.Id, user.TokenVersion);
+        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
 
         return Ok(new { message = "All active sessions invalidated." });
     }
