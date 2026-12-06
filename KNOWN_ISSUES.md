@@ -50,6 +50,14 @@ appropriate document as well, and the entries below describe what was wrong befo
    the account-wide revocation never commits. The attacker gains nothing, but the lockdown does not
    happen. See `docs/FAILURE_MODES.md` entry 8.
 
+## Verified State (2026-12-07, cascade-path fix)
+
+- `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors (.NET SDK 10.0.404, Linux).
+- `dotnet test` without SQL Server or Redis: 156 unit tests and 81 integration tests passed, 7 skipped (3 SQL Server, 4 Redis).
+- CI run 47717939305 failed in "Seed SQL Server and Run Integration + Concurrency Tests" because the `AddUserSessionsAndRefreshTokenFamilies` migration gave `RefreshTokens` two cascade paths from `AspNetUsers` (`FK_RefreshTokens_AspNetUsers_UserId` and `AspNetUsers -> UserSessions -> RefreshTokens`). SQL Server refuses the second one, so no fresh database could build. The migration is amended in place: the direct cascade is dropped before the session path is created, and `RefreshTokens.UserId` is now `ON DELETE NO ACTION`.
+- **Anyone who already applied `AddUserSessionsAndRefreshTokenFamilies` locally must recreate their database.** `__EFMigrationsHistory` still holds the old row for it, so the amended migration never runs again and the database keeps the two-path schema.
+- The SQL Server gated tests still skip on a host without a server, so the fix was verified by generating the full SQL Server migration script (`dotnet ef migrations script`) and inspecting the DDL, not by applying it. `SqlServerMigrationCascadePathTests` now fails on a second cascade path without a server.
+
 ## Verified State (2026-12-07, outbox work)
 
 - `dotnet build AccessDesk.slnx`: 0 warnings, 0 errors (.NET SDK 10.0.404, Linux).
