@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,17 @@ namespace AccessDesk.IntegrationTests;
 public class AccessDeskWebApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly string _dbName = $"AccessDeskTest_{Guid.NewGuid()}";
+    private readonly IEnumerable<IInterceptor> _interceptors;
+
+    public AccessDeskWebApplicationFactory() : this([]) { }
+
+    /// <summary>
+    /// Interceptors for the test context. A test that needs to observe or fail a save passes
+    /// them here rather than re-registering the context: a second registration would get its own
+    /// in-memory database and lose the seed.
+    /// </summary>
+    protected AccessDeskWebApplicationFactory(IEnumerable<IInterceptor> interceptors)
+        => _interceptors = interceptors;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -37,7 +49,7 @@ public class AccessDeskWebApplicationFactory : WebApplicationFactory<Program>
 
             // Register InMemory database for isolated test runs
             services.AddDbContext<AccessDeskDbContext>(options =>
-                options.UseInMemoryDatabase(_dbName));
+                options.UseInMemoryDatabase(_dbName).AddInterceptors(_interceptors));
 
             // Seed demo users, roles, apps, and sample requests
             var sp = services.BuildServiceProvider();
