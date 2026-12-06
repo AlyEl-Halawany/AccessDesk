@@ -20,6 +20,7 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 - Execute multi-step mutations inside `IUnitOfWork.ExecuteInTransactionAsync` with `CancellationToken` async I/O.
 - Never dispatch a domain event from memory after a commit. Raise it on the aggregate, or call `IOutbox.Enqueue` inside the transaction, and let `OutboxProcessor` deliver it. Side effects that can repeat (email, notifications) record an `IDeliveryReceiptStore` receipt keyed by message id.
 - Keep `AuditLog` append-only and SHA-256 hash-chained; never add mutation/deletion paths. Enforce resource-aware authorization at API and handler boundaries.
+- Session and refresh-token rules: one `UserSession` per sign-in, every refresh token belongs to a family (`SessionId` + `Generation`), rotation is a conditional update on `RefreshToken.Version`, and ending a session publishes `auth:session:{id}` before the rows commit. Access tokens carry `sid`; validation reads the token version and the session verdict in one `GetStringsAsync` round trip. See `docs/IDENTITY_AND_SESSIONS.md`.
 - Never keep state that must be consistent across instances in a field, a static, a `ConcurrentDictionary` or a `SemaphoreSlim`. Revocation, rate limiting and audit sequencing go through `IDistributedStateStore` and `IAuditChainGate`; see `docs/MULTI_INSTANCE.md` for the guarantees, the costs and the failure modes.
 - Never commit real secrets, signing keys, or `appsettings.Development.json`. Demo seed data runs only in `Development`.
 
