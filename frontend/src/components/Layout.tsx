@@ -1,204 +1,308 @@
-import React, { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  PlusCircle,
-  FileText,
-  KeyRound,
-  Inbox,
-  AppWindow,
   ArrowRightLeft,
-  ClipboardCheck,
-  ShieldAlert,
+  AppWindow,
   Bell,
+  ClipboardCheck,
+  FileText,
+  Inbox,
+  KeyRound,
+  LayoutDashboard,
   LogOut,
   Menu,
+  Plus,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
-import { apiClient } from '../api/client';
+import { useMyReviewItems, usePendingApprovals, useUnreadCount } from '../api/hooks';
+import { initials } from '../lib/format';
 
 type NavItem = {
   to: string;
   label: string;
   icon: LucideIcon;
-  show: boolean;
-  badge?: number;
+  count?: number;
+  countLabel?: string;
 };
 
-function initials(name?: string) {
-  if (!name) return 'AD';
-  return name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('');
-}
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, logout, hasRole } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
-  const { data: unreadData } = useQuery({
-    queryKey: ['unread-count'],
-    queryFn: async () => (await apiClient.get('/api/notifications/unread-count')).data,
-    refetchInterval: 30000,
-    enabled: !!user,
-  });
+  const isApprover = hasRole('Manager', 'AppOwner');
+  const isReviewer = hasRole('Manager', 'SecurityAdmin');
+  const isAdmin = hasRole('SecurityAdmin');
 
-  const unreadCount = unreadData?.unreadCount ?? 0;
+  const { data: unread } = useUnreadCount(!!user);
+  const { data: pending } = usePendingApprovals(isApprover);
+  const { data: reviewItems } = useMyReviewItems(isReviewer);
 
-  const navGroups: { label: string; items: NavItem[] }[] = [
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
+
+  // Mobile navigation sheet: trap focus, close on Escape, return focus to the trigger.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const panel = sheetRef.current;
+    const items = panel ? Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)) : [];
+    items[0]?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMobileOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab' || items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      document.body.style.overflow = overflow;
+      triggerRef.current?.focus();
+    };
+  }, [mobileOpen]);
+
+  const groups: { label: string; items: NavItem[] }[] = [
     {
-      label: 'Workspace',
+      label: 'My work',
       items: [
-        { to: '/', label: 'Dashboard', icon: LayoutDashboard, show: true },
-        { to: '/requests/new', label: 'New request', icon: PlusCircle, show: true },
-        { to: '/requests', label: 'My requests', icon: FileText, show: true },
-        { to: '/my-access', label: 'My access', icon: KeyRound, show: true },
-        { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount, show: true },
+        { to: '/', label: 'Home', icon: LayoutDashboard },
+        { to: '/requests/new', label: 'Request access', icon: Plus },
+        { to: '/requests', label: 'My requests', icon: FileText },
+        { to: '/my-access', label: 'My access', icon: KeyRound },
+        { to: '/notifications', label: 'Notifications', icon: Bell, count: unread?.unreadCount },
       ],
     },
     {
       label: 'Governance',
       items: [
-        { to: '/approvals', label: 'Approvals', icon: Inbox, show: hasRole('Manager', 'AppOwner') },
-        { to: '/reviews', label: 'Access reviews', icon: ClipboardCheck, show: hasRole('Manager', 'SecurityAdmin') },
+        ...(isApprover ? [{ to: '/approvals', label: 'Approvals', icon: Inbox, count: pending?.totalCount }] : []),
+        ...(isReviewer ? [{ to: '/reviews', label: 'Access reviews', icon: ClipboardCheck, count: reviewItems?.length }] : []),
       ],
     },
     {
       label: 'Administration',
-      items: [
-        { to: '/applications', label: 'Applications', icon: AppWindow, show: hasRole('SecurityAdmin') },
-        { to: '/jml', label: 'Lifecycle', icon: ArrowRightLeft, show: hasRole('SecurityAdmin') },
-        { to: '/audit-logs', label: 'Audit log', icon: ShieldAlert, show: hasRole('SecurityAdmin') },
-      ],
+      items: isAdmin
+        ? [
+            { to: '/applications', label: 'Applications', icon: AppWindow },
+            { to: '/jml', label: 'Lifecycle', icon: ArrowRightLeft },
+            { to: '/audit-logs', label: 'Audit log', icon: ShieldAlert },
+          ]
+        : [],
     },
   ]
-    .map((group) => ({ ...group, items: group.items.filter((item) => item.show) }))
+    .map((group) => ({ ...group, items: group.items.filter(Boolean) as NavItem[] }))
     .filter((group) => group.items.length > 0);
-  const currentPage = navGroups.flatMap((group) => group.items).find((item) => item.to === location.pathname);
+
+  const current = groups.flatMap((group) => group.items.map((item) => ({ ...item, group: group.label })))
+    .filter((item) => item.to === location.pathname)[0];
 
   const handleLogout = async () => {
     await logout();
     navigate('/login');
   };
 
+  const rail = (
+    <>
+      <div className="flex h-14 items-center justify-between border-b border-rail-line px-4">
+        <Link to="/" className="flex items-baseline gap-2" aria-label="AccessDesk home">
+          <span className="font-serif text-[19px] leading-none text-white">AccessDesk</span>
+          <span className="text-[9px] font-medium uppercase tracking-[0.18em] text-rail-dim">IGA</span>
+        </Link>
+        <button
+          type="button"
+          className="rounded-md p-1.5 text-rail-text hover:bg-rail-raised lg:hidden"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Close navigation"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <nav aria-label="Primary" className="flex-1 overflow-y-auto px-2.5 py-4">
+        {groups.map((group) => (
+          <div key={group.label} className="mb-4 last:mb-0">
+            <p className="px-2.5 pb-1.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-rail-dim">{group.label}</p>
+            <ul className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const showCount = item.count !== undefined && item.count > 0;
+                return (
+                  <li key={item.to}>
+                    <NavLink
+                      to={item.to}
+                      end={item.to === '/'}
+                      className={({ isActive }) =>
+                        `group relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] transition-colors ${
+                          isActive
+                            ? 'bg-rail-raised text-white'
+                            : 'text-rail-text hover:bg-rail-raised/70 hover:text-white'
+                        }`
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          <span
+                            className={`absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r-full ${
+                              isActive ? 'bg-[#63c7bb]' : 'bg-transparent'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#7dd3c7]' : 'text-rail-dim group-hover:text-rail-text'}`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{item.label}</span>
+                          {showCount && (
+                            <span
+                              className={`ml-auto min-w-[1.15rem] rounded px-1 text-center text-[10.5px] font-semibold tabular ${
+                                isActive ? 'bg-[#63c7bb] text-[#0b1f1c]' : 'bg-rail-raised text-rail-text'
+                              }`}
+                            >
+                              {item.count}
+                              <span className="sr-only"> items needing your attention</span>
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </NavLink>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="border-t border-rail-line p-3">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rail-raised text-[11px] font-semibold text-[#9fded4]">
+            {initials(user?.fullName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-[12.5px] font-medium text-white">{user?.fullName}</p>
+            <p className="truncate text-[11px] text-rail-dim">{user?.email}</p>
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1">
+          {user?.roles.map((role) => (
+            <span
+              key={role}
+              className="rounded bg-rail-raised px-1.5 py-px text-[10px] font-medium tracking-wide text-rail-text"
+            >
+              {role === 'AppOwner' ? 'App owner' : role === 'SecurityAdmin' ? 'Security admin' : role}
+            </span>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="mt-2.5 flex h-8 w-full items-center justify-center gap-1.5 rounded-md text-[12px] font-medium text-rail-text transition-colors hover:bg-rail-raised hover:text-white"
+        >
+          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+          Sign out
+        </button>
+      </div>
+    </>
+  );
+
   return (
-    <div className="min-h-screen flex bg-paper">
+    <div className="min-h-screen bg-canvas">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:bg-surface focus:px-4 focus:py-2 focus:text-[13px] focus:font-medium focus:text-ink focus:shadow-pop"
+      >
+        Skip to main content
+      </a>
+
+      {/* Desktop rail */}
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[15rem] flex-col bg-rail lg:flex">{rail}</aside>
+
+      {/* Mobile sheet */}
       {mobileOpen && (
-        <div className="fixed inset-0 bg-ink/40 z-20 lg:hidden" onClick={() => setMobileOpen(false)} />
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <div
+            className="absolute inset-0 bg-ink/50"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setMobileOpen(false);
+            }}
+            aria-hidden="true"
+          />
+          <div
+            ref={sheetRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            className="absolute inset-y-0 left-0 flex w-[16.5rem] flex-col bg-rail shadow-pop"
+          >
+            {rail}
+          </div>
+        </div>
       )}
 
-      <aside
-        className={`fixed inset-y-0 left-0 z-30 w-[15.5rem] shrink-0 bg-sidebar text-[#d8d5cc] flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div className="h-[4.25rem] px-5 flex items-center justify-between border-b border-sidebar-border">
-          <Link to="/" className="flex items-baseline gap-2" onClick={() => setMobileOpen(false)}>
-            <span className="font-serif text-[1.35rem] text-white tracking-tight">AccessDesk</span>
-            <span className="text-[10px] tracking-[0.16em] uppercase text-[#8d9286]">IGA</span>
-          </Link>
-          <button className="lg:hidden text-[#8d9286]" onClick={() => setMobileOpen(false)} aria-label="Close menu">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-5">
-          <div className="space-y-5">
-            {navGroups.map((group) => (
-              <section key={group.label}>
-                <p className="px-3 mb-1.5 text-[9px] font-medium tracking-[0.15em] uppercase text-[#777c71]">
-                  {group.label}
-                </p>
-                <div className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = location.pathname === item.to;
-                    return (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        onClick={() => setMobileOpen(false)}
-                        aria-current={active ? 'page' : undefined}
-                        className={`group flex items-center justify-between px-3 py-2 rounded-md text-[13px] transition-colors ${
-                          active ? 'bg-white/10 text-white' : 'text-[#b7b3a8] hover:bg-sidebar-hover hover:text-white'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <span className={`h-4 w-0.5 rounded-full ${active ? 'bg-accent' : 'bg-transparent'}`} />
-                          <Icon className={`w-4 h-4 ${active ? 'text-[#7dcdc4]' : 'text-[#8d9286]'}`} />
-                          {item.label}
-                        </span>
-                        {item.badge !== undefined && item.badge > 0 && (
-                          <span className="min-w-5 h-5 px-1.5 flex items-center justify-center text-[10px] rounded-full bg-accent text-white font-medium">
-                            {item.badge}
-                          </span>
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
-          </div>
-        </nav>
-
-        <div className="p-4 border-t border-sidebar-border">
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-full bg-[#2a2d27] text-[#cde8e4] text-xs font-medium flex items-center justify-center">
-              {initials(user?.fullName)}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm text-white truncate">{user?.fullName}</div>
-              <div className="text-[11px] text-[#8d9286] truncate">{user?.email}</div>
-            </div>
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-1">
-            {user?.roles.map((role) => (
-              <span key={role} className="px-1.5 py-0.5 text-[10px] rounded bg-[#2a2d27] text-[#b7b3a8]">
-                {role}
-              </span>
-            ))}
-          </div>
-          <button
-            onClick={handleLogout}
-            className="mt-3 w-full flex items-center justify-center gap-2 h-9 rounded-md text-xs font-medium bg-[#1e211c] hover:bg-[#2a2d27] text-[#d8d5cc] transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
-        </div>
-      </aside>
-
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-[4.25rem] bg-surface/80 backdrop-blur border-b border-line px-4 lg:px-8 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button className="lg:hidden p-2 text-ink-soft" onClick={() => setMobileOpen(true)} aria-label="Open menu">
-              <Menu className="w-5 h-5" />
+      <div className="lg:pl-[15rem]">
+        <header className="sticky top-0 z-20 border-b border-line bg-canvas/90 backdrop-blur">
+          <div className="mx-auto flex h-14 max-w-[1200px] items-center gap-3 px-4 sm:px-6 lg:px-8">
+            <button
+              ref={triggerRef}
+              type="button"
+              className="rounded-md p-1.5 text-ink-soft hover:bg-sunken lg:hidden"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation"
+              aria-expanded={mobileOpen}
+            >
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
-            <div className="hidden lg:block">
-              <div className="text-[10px] tracking-[0.14em] uppercase text-muted">Access governance</div>
-              <div className="text-sm text-ink-soft">{currentPage?.label ?? 'Workspace'}</div>
+
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11.5px] text-muted">
+                <span className="hidden sm:inline">{current?.group ?? 'Access governance'}</span>
+                {current && <span className="hidden sm:inline text-line-strong"> / </span>}
+                <span className="text-ink-soft">{current?.label ?? 'Access governance'}</span>
+              </p>
             </div>
+
+            <Link
+              to="/notifications"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-soft transition-colors hover:bg-sunken"
+              aria-label={
+                (unread?.unreadCount ?? 0) > 0
+                  ? `Notifications, ${unread?.unreadCount} unread`
+                  : 'Notifications, none unread'
+              }
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              {(unread?.unreadCount ?? 0) > 0 && (
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-canvas" aria-hidden="true" />
+              )}
+            </Link>
           </div>
-          <Link
-            to="/notifications"
-            className="relative h-9 w-9 flex items-center justify-center text-ink-soft hover:text-ink rounded-md hover:bg-paper"
-            aria-label="Notifications"
-          >
-            <Bell className="w-4 h-4" />
-            {unreadCount > 0 && <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-accent" />}
-          </Link>
         </header>
 
-        <main className="flex-1 p-5 lg:p-8 max-w-6xl w-full mx-auto">{children}</main>
+        <main id="main-content" tabIndex={-1} className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {children}
+        </main>
       </div>
     </div>
   );
