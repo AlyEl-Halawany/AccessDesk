@@ -12,7 +12,7 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 - Testing: xUnit, Moq 4.20.72, FluentAssertions 7.2.0, WebApplicationFactory, Playwright 1.65.1.
 
 ## Architecture and conventions
-- Read `HANDOFF.md` before changing code. Keep `AccessDesk.Domain` independent of EF Core and ASP.NET Core HTTP frameworks.
+- Read `HANDOFF.md` and `KNOWN_ISSUES.md` before changing code. Keep `AccessDesk.Domain` independent of EF Core and ASP.NET Core HTTP frameworks.
 - Dependency direction: Domain <- Application <- Infrastructure; API references Application and Infrastructure; frontend calls API via JWT.
 - Domain owns entities, domain exceptions, domain events, constants (`Roles`, `AuditActions`, `EntityTypes`), and repository/`IUnitOfWork` contracts.
 - Application owns MediatR handlers, validators, `ValidationBehavior`, and event handlers. Infrastructure owns EF Core, repositories, auth, mail, metrics, and `AccessExpiryService`.
@@ -34,4 +34,5 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 ## Working agreement
 - Run `dotnet build AccessDesk.slnx` and `dotnet test AccessDesk.slnx` (plus `npm run typecheck` and `npm run build` for frontend edits) before every commit.
 - Make small, focused commits. Update both `AGENTS.md` and `HANDOFF.md` regularly as you work and at the end of every session.
-- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification. `docs/OUTBOX.md` records which outbox claim is proven against real SQL, which against the fake store, and which is unproven. `docs/MULTI_INSTANCE.md` does the same for the shared-state claims and names what is unproven without a real Redis.
+- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification. `docs/TESTING.md` maps each claim to the engine that proves it and names the gated tests that skip without a server. `docs/OUTBOX.md` records which outbox claim is proven against real SQL, which against the fake store, and which is unproven. `docs/MULTI_INSTANCE.md` does the same for the shared-state claims and names what is unproven without a real Redis.
+- When behaviour changes, update the document that describes the failure, not only the one that describes the design: `docs/FAILURE_MODES.md` for what happens when a dependency is missing, `docs/RUNBOOK.md` for the operator procedure, and the relevant ADR if a decision changed. A doc that contradicts the code is a defect; the code wins and the doc gets fixed in the same change.
