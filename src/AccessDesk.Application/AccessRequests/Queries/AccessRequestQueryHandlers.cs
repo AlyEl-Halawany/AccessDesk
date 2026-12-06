@@ -1,4 +1,4 @@
-using MediatR;
+﻿using MediatR;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
 
@@ -29,19 +29,10 @@ public class AccessRequestQueryHandlers :
     {
         var page = Math.Max(1, q.Page);
         var pageSize = Math.Clamp(q.PageSize, 1, 100);
-        IEnumerable<Domain.Entities.AccessRequest> requests;
-        int total;
-
-        if (q.IsManager)
-        {
-            requests = await _requests.GetPendingForManagerAsync(q.ApproverId, page, pageSize, ct);
-            total = await _requests.CountPendingForManagerAsync(q.ApproverId, ct);
-        }
-        else
-        {
-            requests = await _requests.GetPendingForOwnerAsync(q.ApproverId, page, pageSize, ct);
-            total = await _requests.CountPendingForOwnerAsync(q.ApproverId, ct);
-        }
+        var requests = await _requests.GetPendingForApproverAsync(
+            q.ApproverId, q.IncludeManagerQueue, q.IncludeOwnerQueue, page, pageSize, ct);
+        var total = await _requests.CountPendingForApproverAsync(
+            q.ApproverId, q.IncludeManagerQueue, q.IncludeOwnerQueue, ct);
 
         return new PagedResult<AccessRequestDto>(requests.Select(ToDto), total, page, pageSize);
     }

@@ -113,8 +113,11 @@ public class AccessRequestsController : ControllerBase
     [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
     public async Task<IActionResult> GetPendingApprovals([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        bool isManager = User.IsInRole(Roles.Manager);
-        var result = await _mediator.Send(new GetPendingApprovalsQuery(CurrentUserId, isManager, page, pageSize), ct);
+        // Both queues when the caller holds both roles; otherwise the one they hold.
+        bool includeManagerQueue = User.IsInRole(Roles.Manager);
+        bool includeOwnerQueue = User.IsInRole(Roles.AppOwner);
+        var result = await _mediator.Send(
+            new GetPendingApprovalsQuery(CurrentUserId, includeManagerQueue, includeOwnerQueue, page, pageSize), ct);
         return Ok(result);
     }
 

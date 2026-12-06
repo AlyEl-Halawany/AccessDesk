@@ -1,11 +1,20 @@
-using MediatR;
+﻿using MediatR;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 
 namespace AccessDesk.Application.AccessRequests.Queries;
 
 public record GetMyRequestsQuery(int UserId, int Page = 1, int PageSize = 20, RequestStatus? Status = null, string? Search = null) : IRequest<PagedResult<AccessRequestDto>>;
-public record GetPendingApprovalsQuery(int ApproverId, bool IsManager, int Page = 1, int PageSize = 20) : IRequest<PagedResult<AccessRequestDto>>;
+/// <summary>
+/// Approver inbox. An approver can hold both the Manager and AppOwner roles, in which
+/// case both queues apply and the page is the union of the two.
+/// </summary>
+public record GetPendingApprovalsQuery(
+    int ApproverId,
+    bool IncludeManagerQueue,
+    bool IncludeOwnerQueue,
+    int Page = 1,
+    int PageSize = 20) : IRequest<PagedResult<AccessRequestDto>>;
 public record GetRequestByIdQuery(int RequestId, int RequestingUserId, bool IsAdmin = false) : IRequest<AccessRequestDto?>;
 public record PagedResult<T>(IEnumerable<T> Items, int TotalCount, int Page, int PageSize);
 

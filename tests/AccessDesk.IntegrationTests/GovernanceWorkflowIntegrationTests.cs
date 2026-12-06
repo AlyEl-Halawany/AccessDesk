@@ -1,8 +1,9 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using AccessDesk.Domain.Entities;
@@ -101,6 +102,79 @@ public class GovernanceWorkflowIntegrationTests : IClassFixture<AccessDeskWebApp
             note = "Denied due to active Payroll Admin entitlement."
         });
         resolveResp.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task PendingApprovals_ReturnsManagerAndOwnerQueuesForDualRoleApprover()
+    {
+        int managerStageId;
+        int ownerStageId;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+
+            var bob = await db.Users.SingleAsync(u => u.Email == "bob@accessdesk.dev");
+            var alice = await db.Users.SingleAsync(u => u.Email == "alice@accessdesk.dev");
+
+            // Bob already owns every seeded application; make him a manager too so he
+            // holds both roles and both queues apply to him.
+            if (!await userManager.IsInRoleAsync(bob, "Manager"))
+                (await userManager.AddToRoleAsync(bob, "Manager")).Succeeded.Should().BeTrue();
+
+            var employee = new ApplicationUser
+            {
+                UserName = "dualrole.employee@accessdesk.dev",
+                Email = "dualrole.employee@accessdesk.dev",
+                FirstName = "Dual",
+                LastName = "Employee",
+                EmailConfirmed = true,
+                ManagerId = bob.Id
+            };
+            (await userManager.CreateAsync(employee, "Employee@123!")).Succeeded.Should().BeTrue();
+
+            var app = await db.Applications.FirstAsync();
+
+            var managerStage = new AccessRequest
+            {
+                RequesterId = employee.Id,
+                ApplicationId = app.Id,
+                RequestedLevel = AccessLevel.Read,
+                Justification = "Manager queue check for an approver who holds both roles.",
+                DurationDays = 30,
+                Status = RequestStatus.PendingManager
+            };
+            var ownerStage = new AccessRequest
+            {
+                RequesterId = alice.Id,
+                ApplicationId = app.Id,
+                RequestedLevel = AccessLevel.Read,
+                Justification = "Owner queue check for an approver who holds both roles.",
+                DurationDays = 30,
+                Status = RequestStatus.PendingOwner,
+                ManagerApproverId = bob.Id,
+                ManagerDecisionAt = DateTime.UtcNow
+            };
+
+            db.AccessRequests.AddRange(managerStage, ownerStage);
+            await db.SaveChangesAsync();
+
+            managerStageId = managerStage.Id;
+            ownerStageId = ownerStage.Id;
+        }
+
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", await LoginAsync(client, "bob@accessdesk.dev", "Owner@123!"));
+
+        var pending = await client.GetFromJsonAsync<JsonElement>("/api/requests/pending?pageSize=100");
+        var ids = pending.GetProperty("items").EnumerateArray()
+            .Select(x => x.GetProperty("id").GetInt32())
+            .ToList();
+
+        ids.Should().Contain(managerStageId, "the manager queue must still be shown to a dual-role approver");
+        ids.Should().Contain(ownerStageId, "the owner queue must be shown to a dual-role approver");
     }
 
     [Fact]
