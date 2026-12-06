@@ -159,18 +159,25 @@ public class MfaService
             return MfaSignInResult.Rejected("The verification code is not valid.");
         }
 
-        var tokens = await _tokens.StartSessionAsync(user, context, ct);
-        var roles = await _userManager.GetRolesAsync(user);
+        // The audit row commits with the session it describes. It used to be written in a second
+        // transaction after the session was already visible, so a failure there left a working
+        // session with no record that a second factor was ever verified - the one record an
+        // investigation would start from. Handing the row to the session's own save removes the
+        // window instead of narrowing it.
+        var tokens = await _tokens.StartSessionAsync(
+            user,
+            context,
+            sessionId => AuditLog.Create(
+                AuditActions.MfaSucceeded,
+                EntityTypes.ApplicationUser,
+                user.Id,
+                actorId: user.Id,
+                outcome: AuditOutcomes.Success,
+                correlationId: _correlation.CorrelationId,
+                details: $"Second factor verified ({_verifier.Name}); session {sessionId} started."),
+            ct);
 
-        _db.Set<AuditLog>().Add(AuditLog.Create(
-            AuditActions.MfaSucceeded,
-            EntityTypes.ApplicationUser,
-            user.Id,
-            actorId: user.Id,
-            outcome: AuditOutcomes.Success,
-            correlationId: _correlation.CorrelationId,
-            details: $"Second factor verified ({_verifier.Name}); session {tokens.SessionId} started."));
-        await _db.SaveChangesAsync(ct);
+        var roles = await _userManager.GetRolesAsync(user);
 
         return MfaSignInResult.Success(tokens, user, roles.ToArray());
     }

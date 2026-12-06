@@ -10,6 +10,7 @@ using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
 using AccessDesk.Infrastructure.Persistence;
+using AccessDesk.Infrastructure.Services;
 
 namespace AccessDesk.Api.Controllers;
 
@@ -27,7 +28,7 @@ public class JmlController : ControllerBase
     private readonly IAuditLogRepository _auditLogs;
     private readonly INotificationRepository _notifications;
     private readonly IUnitOfWork _unitOfWork;
-    private readonly ITokenRevocationStore _revocationStore;
+    private readonly TokenService _tokens;
     private readonly ICorrelationContext _correlation;
 
     public JmlController(
@@ -36,7 +37,7 @@ public class JmlController : ControllerBase
         IAuditLogRepository auditLogs,
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
-        ITokenRevocationStore revocationStore,
+        TokenService tokens,
         ICorrelationContext correlation)
     {
         _userManager = userManager;
@@ -44,7 +45,7 @@ public class JmlController : ControllerBase
         _auditLogs = auditLogs;
         _notifications = notifications;
         _unitOfWork = unitOfWork;
-        _revocationStore = revocationStore;
+        _tokens = tokens;
         _correlation = correlation;
     }
 
@@ -195,7 +196,7 @@ public class JmlController : ControllerBase
             return BadRequest(new { message = "User is already deactivated." });
 
         int revokedCount = 0;
-        int revokedTokenCount = 0;
+        SessionRevocation? staged = null;
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
@@ -220,24 +221,18 @@ public class JmlController : ControllerBase
                 }
             }
 
-            var tokens = await _db.RefreshTokens
-                .Where(t => t.UserId == user.Id && t.RevokedAt == null)
-                .ToListAsync(token);
+            // One revocation path, shared with forced sign-out and reuse detection: the same
+            // rows are revoked inside this transaction and the same markers are published once
+            // it commits, so offboarding cannot drift away from the other two again.
+            staged = await _tokens.StageRevokeAllSessionsAsync(
+                user,
+                SessionRevocationReasons.UserDeactivated,
+                RefreshTokenRevocationReasons.UserDeactivated,
+                CurrentUserId,
+                raiseTokenVersion: false, // Deactivate raises it as part of this same change
+                ct: token);
 
-            foreach (var refreshToken in tokens)
-                refreshToken.Revoke(DateTime.UtcNow, RefreshTokenRevocationReasons.UserDeactivated);
-
-            // The session rows are what the session list shows and what the access-token
-            // validator consults, so a leaver must not leave live-looking sessions behind.
-            var sessions = await _db.UserSessions
-                .Where(s => s.UserId == user.Id && s.RevokedAt == null)
-                .ToListAsync(token);
-
-            foreach (var session in sessions)
-                session.Revoke(DateTime.UtcNow, SessionRevocationReasons.UserDeactivated, CurrentUserId);
-
-            revokedTokenCount = tokens.Count;
-            user.Deactivate(CurrentUserId, revokedCount, revokedTokenCount);
+            user.Deactivate(CurrentUserId, revokedCount, staged.RefreshTokenCount);
 
             await _auditLogs.AddAsync(AuditLog.Create(
                 AuditActions.JmlLeaver,
@@ -247,19 +242,21 @@ public class JmlController : ControllerBase
                 oldValues: "IsActive=true",
                 newValues: $"IsActive=false,TokenVersion={user.TokenVersion}",
                 correlationId: _correlation.CorrelationId,
-                details: $"Offboarded {user.FullName}. Revoked {revokedCount} active access grant(s) and {revokedTokenCount} refresh token(s)."), token);
+                details: $"Offboarded {user.FullName}. Revoked {revokedCount} active access grant(s) and {staged.RefreshTokenCount} refresh token(s)."), token);
 
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
-        // Immediately invalidate active stateless JWTs in the revocation cache
-        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, int.MaxValue, ct);
+        // Published after the commit: the rows above are what make the revocation true, and a
+        // store outage must not turn a completed offboarding into an error the admin retries.
+        var revocation = staged!;
+        await _tokens.PublishRevocationAsync(user, revocation, ct);
 
         return Ok(new
         {
             userId = user.Id,
             revokedAccessCount = revokedCount,
-            revokedTokensCount = revokedTokenCount,
+            revokedTokensCount = revocation.RefreshTokenCount,
             message = "Leaver processed; all access, refresh tokens, and active JWTs revoked immediately."
         });
     }

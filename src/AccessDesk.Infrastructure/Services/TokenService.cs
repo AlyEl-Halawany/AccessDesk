@@ -99,8 +99,20 @@ public class TokenService
     /// Starts a session: one row in <c>UserSessions</c> and the first refresh token of its
     /// family, both in one save so a session never exists without the token that identifies it.
     /// </summary>
-    public async Task<IssuedTokens> StartSessionAsync(
+    public Task<IssuedTokens> StartSessionAsync(
         ApplicationUser user, SessionContext context, CancellationToken ct = default)
+        => StartSessionAsync(user, context, auditEntry: null, ct);
+
+    /// <summary>
+    /// Starts a session and the audit row that explains it in the same save, so there is never a
+    /// working session without the record of what authorised it. The row is built from the
+    /// session id because that is what it refers to.
+    /// </summary>
+    public async Task<IssuedTokens> StartSessionAsync(
+        ApplicationUser user,
+        SessionContext context,
+        Func<Guid, AuditLog>? auditEntry,
+        CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
         var session = CreateSession(user, context, now);
@@ -115,6 +127,9 @@ public class TokenService
             TokenHash = HashToken(refreshTokenValue),
             ExpiresAt = session.ExpiresAt
         });
+
+        if (auditEntry is not null)
+            _db.Set<AuditLog>().Add(auditEntry(session.Id));
 
         await _db.SaveChangesAsync(ct);
         await MarkSessionActiveAsync(session, ct);
@@ -309,6 +324,83 @@ public class TokenService
     }
 
     /// <summary>
+    /// Revokes every session and refresh token of a user and raises the token version.
+    /// <para>
+    /// The rows are only tracked here: the caller's save commits them, so a leaver event, a
+    /// reuse incident and a forced sign-out all land in the same transaction as whatever else
+    /// the caller is doing, including the audit row that explains them. Publish the verdict with
+    /// <see cref="PublishRevocationAsync"/> once that transaction has committed.
+    /// </para>
+    /// </summary>
+    /// <param name="raiseTokenVersion">
+    /// False when the caller has already raised the version as part of the same change, which is
+    /// what deactivating a user does.
+    /// </param>
+    public async Task<SessionRevocation> StageRevokeAllSessionsAsync(
+        ApplicationUser user,
+        string sessionReason,
+        string refreshTokenReason,
+        int? revokedByUserId,
+        bool raiseTokenVersion = true,
+        CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+
+        if (raiseTokenVersion)
+            user.IncrementTokenVersion();
+
+        var sessions = await _db.Set<UserSession>()
+            .Where(s => s.UserId == user.Id && s.RevokedAt == null)
+            .ToListAsync(ct);
+
+        foreach (var session in sessions)
+            session.Revoke(now, sessionReason, revokedByUserId);
+
+        var activeTokens = await _db.Set<RefreshToken>()
+            .Where(t => t.UserId == user.Id && t.RevokedAt == null)
+            .ToListAsync(ct);
+
+        foreach (var token in activeTokens)
+            token.Revoke(now, refreshTokenReason);
+
+        return new SessionRevocation(
+            sessions.Count,
+            activeTokens.Count,
+            sessions.Select(s => s.Id).ToList());
+    }
+
+    /// <summary>
+    /// Publishes the shared-state verdict a committed revocation needs: the raised minimum token
+    /// version and a revoked marker for every ended session, so other instances refuse those
+    /// access tokens on their next request instead of reading the session row.
+    /// <para>
+    /// Best effort on purpose. The rows are already committed and are the durable backstop - a
+    /// missing marker costs one query per request until it is written - so a store outage must
+    /// not turn a finished revocation into an error the caller has to retry.
+    /// </para>
+    /// </summary>
+    public async Task PublishRevocationAsync(
+        ApplicationUser user, SessionRevocation revocation, CancellationToken ct = default)
+    {
+        try
+        {
+            // The version comes from the committed row rather than from the staged result, so a
+            // caller that raises it after staging - deactivating a user does - still publishes
+            // the version the transaction left behind.
+            await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
+
+            foreach (var sessionId in revocation.SessionIds)
+                await _revocationStore.MarkSessionRevokedAsync(sessionId, ct);
+        }
+        catch (DistributedStateUnavailableException ex)
+        {
+            _logger.LogWarning(ex,
+                "Revocation for user {UserId} is committed but could not be published to shared state; " +
+                "other instances will fall back to the database", user.Id);
+        }
+    }
+
+    /// <summary>
     /// Ends every session of a user and raises the token version, so access tokens that carry no
     /// session id (issued before sessions existed) are rejected too.
     /// </summary>
@@ -323,28 +415,8 @@ public class TokenService
         if (user is null)
             return 0;
 
-        var now = DateTime.UtcNow;
-        var sessions = await _db.Set<UserSession>()
-            .Where(s => s.UserId == userId && s.RevokedAt == null)
-            .ToListAsync(ct);
-
-        user.IncrementTokenVersion();
-
-        // Publish before the commit: the durable rows are the backstop, and the shared entry is
-        // what makes the revocation visible on the next request of every other instance.
-        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
-        foreach (var session in sessions)
-            await _revocationStore.MarkSessionRevokedAsync(session.Id, ct);
-
-        foreach (var session in sessions)
-            session.Revoke(now, reason, revokedByUserId);
-
-        var activeTokens = await _db.Set<RefreshToken>()
-            .Where(t => t.UserId == userId && t.RevokedAt == null)
-            .ToListAsync(ct);
-
-        foreach (var token in activeTokens)
-            token.Revoke(now, RefreshTokenRevocationReasons.SessionEnded);
+        var revocation = await StageRevokeAllSessionsAsync(
+            user, reason, RefreshTokenRevocationReasons.SessionEnded, revokedByUserId, ct: ct);
 
         _db.Set<AuditLog>().Add(AuditLog.Create(
             auditAction,
@@ -353,15 +425,17 @@ public class TokenService
             actorId: revokedByUserId,
             outcome: AuditOutcomes.Success,
             correlationId: _correlation.CorrelationId,
-            details: $"Ended {sessions.Count} session(s) and revoked {activeTokens.Count} refresh token(s). Reason: {reason}."));
+            details: $"Ended {revocation.SessionCount} session(s) and revoked {revocation.RefreshTokenCount} refresh token(s). Reason: {reason}."));
 
         await _db.SaveChangesAsync(ct);
 
+        await PublishRevocationAsync(user, revocation, ct);
+
         _logger.LogInformation(
             "Ended {SessionCount} session(s) for user {UserId} (reason {Reason}, actor {ActorId})",
-            sessions.Count, userId, reason, revokedByUserId);
+            revocation.SessionCount, userId, reason, revokedByUserId);
 
-        return sessions.Count;
+        return revocation.SessionCount;
     }
 
     private async Task<RefreshResult> HandleRevokedTokenAsync(RefreshToken stored, CancellationToken ct)
@@ -429,26 +503,12 @@ public class TokenService
         if (user is null)
             return;
 
-        var now = DateTime.UtcNow;
-        var sessions = await _db.Set<UserSession>()
-            .Where(s => s.UserId == user.Id && s.RevokedAt == null)
-            .ToListAsync(ct);
-
-        user.IncrementTokenVersion();
-
-        await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
-        foreach (var session in sessions)
-            await _revocationStore.MarkSessionRevokedAsync(session.Id, ct);
-
-        foreach (var session in sessions)
-            session.Revoke(now, SessionRevocationReasons.RefreshTokenReuse);
-
-        var activeTokens = await _db.Set<RefreshToken>()
-            .Where(t => t.UserId == user.Id && t.RevokedAt == null)
-            .ToListAsync(ct);
-
-        foreach (var token in activeTokens)
-            token.Revoke(now, RefreshTokenRevocationReasons.ReuseDetected);
+        var revocation = await StageRevokeAllSessionsAsync(
+            user,
+            SessionRevocationReasons.RefreshTokenReuse,
+            RefreshTokenRevocationReasons.ReuseDetected,
+            revokedByUserId: user.Id,
+            ct: ct);
 
         _db.Set<AuditLog>().Add(AuditLog.Create(
             AuditActions.TokenReuseDetected,
@@ -457,13 +517,18 @@ public class TokenService
             actorId: user.Id,
             outcome: AuditOutcomes.Blocked,
             correlationId: _correlation.CorrelationId,
-            details: $"Refresh token reuse detected. Revoked {sessions.Count} session(s) and {activeTokens.Count} refresh token(s), and rotated TokenVersion to {user.TokenVersion}."));
+            details: $"Refresh token reuse detected. Revoked {revocation.SessionCount} session(s) and {revocation.RefreshTokenCount} refresh token(s), and rotated TokenVersion to {user.TokenVersion}."));
 
+        // Commit the revocation before publishing it. The rows are what make the revocation
+        // true and the shared entries only make it visible without a query, so a store outage
+        // must not be able to stop the commit.
         await _db.SaveChangesAsync(ct);
+
+        await PublishRevocationAsync(user, revocation, ct);
 
         _logger.LogWarning(
             "Refresh token reuse detected for user {UserId}; revoked {SessionCount} session(s) and rotated TokenVersion",
-            user.Id, sessions.Count);
+            user.Id, revocation.SessionCount);
     }
 
     private async Task RevokeRefreshTokenOnlyAsync(string tokenHash, string reason, CancellationToken ct)
@@ -549,6 +614,15 @@ public class TokenService
 
 /// <summary>The client facts a session records, taken from the request that created it.</summary>
 public sealed record SessionContext(string? IpAddress, string? UserAgent);
+
+/// <summary>
+/// What one account-wide revocation removed. The session ids are the markers that have to be
+/// published once the rows are committed.
+/// </summary>
+public sealed record SessionRevocation(
+    int SessionCount,
+    int RefreshTokenCount,
+    IReadOnlyList<Guid> SessionIds);
 
 /// <summary>The credentials one session holds after a sign-in or a rotation.</summary>
 public sealed record IssuedTokens(
