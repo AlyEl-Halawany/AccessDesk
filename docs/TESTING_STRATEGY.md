@@ -4,7 +4,9 @@ AccessDesk tests domain rules, the API pipeline, selected SQL Server behavior, a
 
 ## Unit tests
 
-`tests/AccessDesk.UnitTests` exercises domain transitions, audit hash calculation, validators, SoD rules, and application handlers with mocked dependencies. Run with `dotnet test tests/AccessDesk.UnitTests/AccessDesk.UnitTests.csproj`.
+`tests/AccessDesk.UnitTests` exercises domain transitions, audit hash calculation, validators, SoD rules, and application handlers with mocked dependencies.
+
+`tests/AccessDesk.UnitTests/Authorization` holds the authorization specification table: one row per question the product asks, phrased the way the product states it, with a principal and a resource snapshot going in and a decision coming out. No web host, no database, no mocks. Adding a rule means adding a row. The same folder pins that every action has exactly one policy, that no policy admits an anonymous caller, and that the administrative override stays confined to the two decisions that need it. Run with `dotnet test tests/AccessDesk.UnitTests/AccessDesk.UnitTests.csproj`.
 
 ## API integration tests
 

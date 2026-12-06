@@ -15,6 +15,7 @@
 - **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
 - **DONE** — Multi-instance readiness: token revocation, rate limiting and audit-chain sequencing now run on shared state (`IDistributedStateStore`, Redis in deployment, in-process store otherwise). The audit chain is sealed under a lease held until the transaction commits. `/health/ready` gains a `distributed_state` check that separates process-local, reachable and unreachable shared state. See `docs/MULTI_INSTANCE.md`.
 - **DONE** — Identity and session security beyond JWT: `UserSession` rows with the session id in the access token (`sid`), refresh-token families with atomic rotation and reuse detection that holds across instances, session listing and revocation for users and administrators (audited), forced logout that kills the refresh family and the access token on every instance, a real OpenID Connect provider behind the existing seam with local Identity kept as the default, and a second-factor flow with a real TOTP implementation and a mock. See `docs/IDENTITY_AND_SESSIONS.md` and `docs/MFA.md`.
+- **DONE** — Resource-level authorization: a policy layer in `AccessDesk.Application.Authorization` answers every authorization question about a specific principal and a specific resource. A manager approves only requests from their own direct reports, an application owner only requests for applications they own, the self-approval and self-review guards are requirements in the same layer, and a security administrator's override is a named, narrow path recorded on the audit entry as an administrative override. Handlers and read paths authorize the row they loaded; route gates are generated from the rules, so they cannot drift. The rules are asserted as a specification table with no web host and no database. See `docs/AUTHORIZATION.md` and `docs/adr/0007-resource-aware-authorization.md`.
 - **TODO** — Verify `docker compose --profile observability up --build` on a host with Docker installed.
 
 ## Next task
@@ -33,6 +34,7 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 ## Verification evidence
 
 - `dotnet build AccessDesk.slnx` (this session, .NET SDK 10.0.404 on Linux): 0 warnings, 0 errors.
+- `dotnet test AccessDesk.slnx` (resource-level authorization, no SQL Server, no Redis): 149 unit tests and 72 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). Baseline on `feat/transactional-outbox` at `e352d91`: 84 unit and 65 integration passed, 7 skipped. The authorization work adds 65 unit tests (a 48-row specification table plus the engine and catalogue invariants) and 7 HTTP-boundary tests.
 - `dotnet test AccessDesk.slnx` (identity and session work, no SQL Server, no Redis): 84 unit tests and 65 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). Baseline on `feat/transactional-outbox`: 74 unit and 48 integration passed, 7 skipped.
 - The refresh-family, reuse-detection and forced-logout claims are proven by `RefreshTokenFamilyMultiInstanceTests` against two service containers sharing one SQLite database (real transactions, real conditional update) and one shared-state store; the OIDC claims by `OidcSignInIntegrationTests` against a stub provider that serves real discovery, a real JWKS and RS256-signed tokens over HTTP; the MFA claims by `MfaIntegrationTests`. What none of them prove is listed in `docs/IDENTITY_AND_SESSIONS.md`.
 - `dotnet test AccessDesk.slnx` (multi-instance session, no SQL Server, no Redis): 74 unit tests and 48 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). Before the multi-instance work on `feat/transactional-outbox`: 74 unit and 28 integration passed, 3 skipped.
@@ -57,7 +59,8 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 - `frontend/src/` — React 19 SPA (`App.tsx`, `Layout.tsx`, `AuditLogPage.tsx`, `MyRequestsPage.tsx`, `ApplicationsPage.tsx`, `JmlPage.tsx`, etc.).
 - `frontend/e2e/governance-workflow.test.mjs` — Playwright E2E test covering RBAC route guards, multi-stage approvals, and audit chain verification.
 - `docs/OUTBOX.md` — outbox design, idempotency model, and which claim is proven against which engine.
-- `docs/` — `adr/0001..0006`, `SECURITY_THREAT_MODEL.md`, `RUNBOOK.md`, `TESTING_STRATEGY.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
+- `docs/AUTHORIZATION.md` — the authorization model, the rule table, the rules that were guessed at, and what is not proved.
+- `docs/` — `adr/0001..0007`, `SECURITY_THREAT_MODEL.md`, `RUNBOOK.md`, `TESTING_STRATEGY.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
 - `.github/workflows/ci.yml` — backend build/vuln-scan/unit/SQL-integration, frontend typecheck/build, and Playwright E2E jobs.
 
 ## Architecture and dependencies
