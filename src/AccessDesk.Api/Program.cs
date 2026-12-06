@@ -1,8 +1,10 @@
+using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -15,6 +17,10 @@ using AccessDesk.Infrastructure;
 using AccessDesk.Infrastructure.BackgroundServices;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Services;
+
+// HttpOverrides still exports its own obsolete IPNetwork; the forwarded-header options take the
+// one from System.Net.
+using IPNetwork = System.Net.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -42,6 +48,17 @@ builder.Services.AddControllers()
     });
 
 var isTesting = builder.Environment.IsEnvironment("Testing");
+
+// The API sits behind the frontend proxy in a deployment, so the client address arrives in
+// X-Forwarded-For. Without this the rate-limit partitions and the session IPs are all the
+// proxy's address: every user would share one login budget, and every session would record
+// the same address. Only configured proxies are believed; see ApplyTrustedProxies.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = builder.Configuration.GetValue("ReverseProxy:ForwardLimit", 1);
+    ApplyTrustedProxies(options, builder.Configuration);
+});
 
 // Rate limits are enforced against shared state, so the configured budget is the budget for
 // the whole deployment rather than for each instance. Login and refresh fail closed when the
@@ -122,6 +139,10 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+// First, so every later component (rate limiting, session creation, request logging) sees the
+// client address instead of the proxy's.
+app.UseForwardedHeaders();
+
 app.UseMiddleware<CorrelationAndMetricsMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
@@ -170,6 +191,50 @@ if (!app.Environment.IsEnvironment("Testing"))
 }
 
 app.Run();
+
+/// <summary>
+/// Fills in which forwarders are believed. A deployment configures the proxies it actually
+/// runs behind; with nothing configured the trusted set is the address ranges a container
+/// platform puts between the proxy and this process, which covers the Compose topology and
+/// nothing routable from outside.
+/// </summary>
+static void ApplyTrustedProxies(ForwardedHeadersOptions options, IConfiguration configuration)
+{
+    var proxies = configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [];
+    var networks = configuration.GetSection("ReverseProxy:KnownNetworks").Get<string[]>() ?? [];
+
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+
+    if (proxies.Length == 0 && networks.Length == 0)
+    {
+        // Loopback for a proxy on the same host, then the private ranges Docker's bridge and
+        // Compose's per-project networks live in.
+        networks =
+        [
+            "127.0.0.1/32", "::1/128",
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"
+        ];
+    }
+
+    foreach (var proxy in proxies)
+    {
+        if (!IPAddress.TryParse(proxy, out var address))
+            throw new InvalidOperationException(
+                $"ReverseProxy:KnownProxies contains '{proxy}', which is not an IP address.");
+
+        options.KnownProxies.Add(address);
+    }
+
+    foreach (var network in networks)
+    {
+        if (!IPNetwork.TryParse(network, out var parsed))
+            throw new InvalidOperationException(
+                $"ReverseProxy:KnownNetworks contains '{network}', which is not a CIDR range.");
+
+        options.KnownIPNetworks.Add(parsed);
+    }
+}
 
 static Task WriteHealthJson(HttpContext context, HealthReport report)
 {
