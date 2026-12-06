@@ -1,4 +1,4 @@
-using MediatR;
+﻿using MediatR;
 using Microsoft.Extensions.Logging;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
@@ -43,17 +43,26 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         if (request.RequesterId == cmd.ApproverId)
             return new ApproveRequestResult(false, "Self-approval is prohibited.");
 
-        if (cmd.IsManager && request.Requester.ManagerId != cmd.ApproverId)
+        if (request.Status is not (RequestStatus.PendingManager or RequestStatus.PendingOwner))
+            return new ApproveRequestResult(false, $"This request is not awaiting approval (current status: {request.Status}).");
+
+        // The step belongs to the request, not to the caller's roles. Deriving it from
+        // User.IsInRole meant an approver who is both the requester's manager and the
+        // application owner was always treated as the manager, so an owner approval
+        // could never be completed and the request dead-ended in PendingOwner.
+        bool isManagerStep = request.Status == RequestStatus.PendingManager;
+
+        if (isManagerStep && request.Requester.ManagerId != cmd.ApproverId)
             return new ApproveRequestResult(false, "You are not the manager of this employee.");
 
-        if (!cmd.IsManager && request.Application.OwnerId != cmd.ApproverId)
+        if (!isManagerStep && request.Application.OwnerId != cmd.ApproverId)
             return new ApproveRequestResult(false, "You are not the owner of this application.");
 
         string oldStatus = request.Status.ToString();
 
         try
         {
-            if (cmd.IsManager)
+            if (isManagerStep)
                 request.ApproveByManager(cmd.ApproverId);
             else
                 request.ApproveByOwner(cmd.ApproverId);
@@ -63,8 +72,8 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
             return new ApproveRequestResult(false, ex.Message);
         }
 
-        string action = cmd.IsManager ? AuditActions.RequestApprovedByManager : AuditActions.RequestApprovedByOwner;
-        string notifMsg = cmd.IsManager
+        string action = isManagerStep ? AuditActions.RequestApprovedByManager : AuditActions.RequestApprovedByOwner;
+        string notifMsg = isManagerStep
             ? $"Your access request for {request.Application.Name} has been approved by your manager and is now pending owner review."
             : $"Your access request for {request.Application.Name} has been fully approved. Access is now active.";
 
@@ -83,7 +92,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
             await _notifications.AddAsync(new Notification
             {
                 RecipientId = request.RequesterId,
-                Type = cmd.IsManager ? NotificationType.RequestApprovedByManager : NotificationType.RequestApprovedByOwner,
+                Type = isManagerStep ? NotificationType.RequestApprovedByManager : NotificationType.RequestApprovedByOwner,
                 Message = notifMsg,
                 Link = $"/requests/{request.Id}",
                 AccessRequestId = request.Id
@@ -93,7 +102,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         }, ct);
 
         _logger.LogInformation("Request {RequestId} approved by {ApproverId} (IsManager={IsManager})",
-            cmd.RequestId, cmd.ApproverId, cmd.IsManager);
+            cmd.RequestId, cmd.ApproverId, isManagerStep);
 
         return new ApproveRequestResult(true, null);
     }
@@ -133,17 +142,23 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
         if (request.RequesterId == cmd.ApproverId)
             return new RejectRequestResult(false, "Requesters cannot reject their own requests; cancel instead.");
 
-        if (cmd.IsManager && request.Requester.ManagerId != cmd.ApproverId)
+        if (request.Status is not (RequestStatus.PendingManager or RequestStatus.PendingOwner))
+            return new RejectRequestResult(false, $"This request is not awaiting a decision (current status: {request.Status}).");
+
+        // Same rule as approval: the stage being rejected is a property of the request.
+        bool isManagerStep = request.Status == RequestStatus.PendingManager;
+
+        if (isManagerStep && request.Requester.ManagerId != cmd.ApproverId)
             return new RejectRequestResult(false, "You are not the manager of this employee.");
 
-        if (!cmd.IsManager && request.Application.OwnerId != cmd.ApproverId)
+        if (!isManagerStep && request.Application.OwnerId != cmd.ApproverId)
             return new RejectRequestResult(false, "You are not the owner of this application.");
 
         string oldStatus = request.Status.ToString();
 
         try
         {
-            request.Reject(cmd.ApproverId, cmd.Reason, cmd.IsManager);
+            request.Reject(cmd.ApproverId, cmd.Reason, isManagerStep);
         }
         catch (Exception ex) when (ex is DomainException or ArgumentException)
         {

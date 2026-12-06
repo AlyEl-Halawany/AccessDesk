@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using AccessDesk.Application.AccessRequests.Commands;
@@ -47,7 +47,7 @@ public class ApprovalHandlerTests
 
         var handler = new ApproveRequestHandler(
             _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 999, IsManager: true), CancellationToken.None);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 999), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not the manager");
@@ -61,7 +61,7 @@ public class ApprovalHandlerTests
 
         var handler = new ApproveRequestHandler(
             _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 10, IsManager: true), CancellationToken.None);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 10), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("Self-approval");
@@ -75,7 +75,7 @@ public class ApprovalHandlerTests
 
         var handler = new ApproveRequestHandler(
             _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20, IsManager: true), CancellationToken.None);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.PendingOwner);
@@ -93,7 +93,7 @@ public class ApprovalHandlerTests
 
         var handler = new RejectRequestHandler(
             _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<RejectRequestHandler>.Instance);
-        var result = await handler.Handle(new RejectRequestCommand(1, ApproverId: 30, Reason: "Access not needed", IsManager: false), CancellationToken.None);
+        var result = await handler.Handle(new RejectRequestCommand(1, ApproverId: 30, Reason: "Access not needed"), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.Rejected);
@@ -112,5 +112,40 @@ public class ApprovalHandlerTests
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("only cancel your own");
+    }
+
+    [Fact]
+    public async Task Approve_WhenCallerIsBothManagerAndOwner_CompletesOwnerStep()
+    {
+        // The same person manages the requester and owns the application. Once the manager
+        // step is done the request sits in PendingOwner, and this caller must be able to
+        // finish the owner approval instead of being pinned to the manager step.
+        var req = BuildRequest(requesterId: 10, managerId: 20, ownerId: 20);
+        req.ApproveByManager(20);
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
+
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        req.Status.Should().Be(RequestStatus.Approved);
+        req.OwnerApproverId.Should().Be(20);
+        _auditLogs.Verify(a => a.AddAsync(It.Is<AuditLog>(l => l.Action == AuditActions.RequestApprovedByOwner), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Approve_WhenRequestIsNotAwaitingApproval_ReturnsFailure()
+    {
+        var req = BuildRequest(requesterId: 10, managerId: 20);
+        req.FlagForSodReview("SoD conflict");
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
+
+        var handler = new ApproveRequestHandler(
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("not awaiting approval");
     }
 }
