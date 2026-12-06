@@ -55,4 +55,12 @@ public static class AuditActions
     public const string JmlLeaver = "JML.Leaver";
     public const string TokenReuseDetected = "Security.RefreshTokenReuseDetected";
     public const string AccessTokenRevoked = "Security.AccessTokenRevoked";
+    public const string SessionRevoked = "Security.SessionRevoked";
+    public const string SessionRevokedByAdministrator = "Security.SessionRevokedByAdministrator";
+    public const string AllSessionsRevoked = "Security.AllSessionsRevoked";
+    public const string ExternalIdentityLinked = "Security.ExternalIdentityLinked";
+    public const string ExternalLoginRejected = "Security.ExternalLoginRejected";
+    public const string MfaChallengeIssued = "Security.MfaChallengeIssued";
+    public const string MfaSucceeded = "Security.MfaSucceeded";
+    public const string MfaFailed = "Security.MfaFailed";
 }
