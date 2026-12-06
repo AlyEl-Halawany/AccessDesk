@@ -9,21 +9,33 @@
 - **DONE** — Observability & resilience: `X-Correlation-Id` Serilog enrichment, `/health/live`, `/health/ready`, `/metrics` (Prometheus text), and idempotent `AccessExpiryService` with 3-attempt per-item retries and dead-letter tracking.
 - **DONE** — External IdP seam (`IExternalIdentityProvider` / `OidcSettings`) and `GET /api/auth/providers`.
 - **DONE** — Frontend UX upgrades: `AuditLogPage` hash-chain verification banner, `MyRequestsPage` filtering/sorting/stage stepper, `ApplicationsPage` SoD creation/soft-delete/flagged resolution queue, and updated Playwright E2E + screenshots.
-- **DONE** — Engineering docs: `README.md`, `docs/adr/0001..0006`, `docs/SECURITY_THREAT_MODEL.md`, `docs/RUNBOOK.md`, `docs/TESTING_STRATEGY.md`, `docs/ENGINEERING_REFERENCE.md`, `.github/CODEOWNERS`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
+- **DONE** — Engineering docs: `README.md`, `docs/adr/0001..0011`, `docs/FAILURE_MODES.md`, `docs/RUNBOOK.md`, `docs/THREAT_MODEL.md`, `docs/TESTING.md`, `docs/MIGRATION.md`, `docs/ENGINEERING_OVERVIEW.md`, `docs/ENGINEERING_REFERENCE.md`, `docs/MULTI_INSTANCE.md`, `docs/OUTBOX.md`, `docs/IDENTITY_AND_SESSIONS.md`, `docs/MFA.md`, `.github/CODEOWNERS`, `KNOWN_ISSUES.md`, `DEVLOG.md`.
 - **DONE** — GitHub repository metadata/topics configured and CI workflow expanded with SQL Server 2022 service container, NuGet vulnerability scan, frontend typecheck/build, and Playwright E2E job; GitHub Actions run `47009078931` passed all 3 jobs on `main`.
 - **DONE** — Transactional outbox: `OutboxMessages` and `OutboxDeliveryReceipts` are written in the same transaction as the state change by `EfUnitOfWork`; `OutboxProcessor` claims with a conditional update, retries with exponential backoff, dead-letters after the attempt budget, and `OutboxHealthCheck` degrades `/health/ready` on lag or dead letters. Review-invitation emails are delivered through it. See `docs/OUTBOX.md`.
-- **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but `docker compose up` was not executed locally because Docker Desktop is not installed on this Windows host.
+- **PARTIAL** — `docker-compose.yml` (including optional `observability` Prometheus profile) is updated, but the file does not parse: a duplicated `redis` block sits inside the `api` service's `depends_on`. `docker compose up` fails on it. Documentation-only pass found this; it is not fixed.
+- **DONE** — Documentation set on `docs/engineering-set`, branching off `feat/transactional-outbox` (`e352d91`): a failure mode catalogue, ADRs 0007 to 0011 (and 0002/0005/0006 revised against the code), a rewritten runbook with recovery procedures, a design-specific threat model replacing the STRIDE table, a testing document that names what each engine proves, a step-by-step migration to multi-instance, and a "what I would still refuse to ship" section in the README. Every claim was checked against the code; where the code and an existing document disagreed, the document was corrected. No application code changed and no test run was performed, so the counts in the verification section below are from earlier sessions.
 - **DONE** — Multi-instance readiness: token revocation, rate limiting and audit-chain sequencing now run on shared state (`IDistributedStateStore`, Redis in deployment, in-process store otherwise). The audit chain is sealed under a lease held until the transaction commits. `/health/ready` gains a `distributed_state` check that separates process-local, reachable and unreachable shared state. See `docs/MULTI_INSTANCE.md`.
 - **DONE** — Identity and session security beyond JWT: `UserSession` rows with the session id in the access token (`sid`), refresh-token families with atomic rotation and reuse detection that holds across instances, session listing and revocation for users and administrators (audited), forced logout that kills the refresh family and the access token on every instance, a real OpenID Connect provider behind the existing seam with local Identity kept as the default, and a second-factor flow with a real TOTP implementation and a mock. See `docs/IDENTITY_AND_SESSIONS.md` and `docs/MFA.md`.
 - **TODO** — Verify `docker compose --profile observability up --build` on a host with Docker installed.
 
 ## Next task
 
-Run `docker compose --profile observability up --build` on a Docker-enabled host to verify multi-container startup (`sqlserver`, `mailhog`, `api`, `frontend`, `prometheus`). Relevant files are `docker-compose.yml` and `docs/prometheus.yml`.
+Fix `docker-compose.yml` (the `api` service has a duplicated `redis` block inside `depends_on`, so
+the file is invalid YAML), then run `docker compose --profile observability up --build` on a
+Docker-enabled host to verify multi-container startup (`sqlserver`, `redis`, `mailhog`, `api`,
+`frontend`, `prometheus`). Relevant files are `docker-compose.yml` and `docs/prometheus.yml`.
+
+After that, the two defects with the most security weight are in `KNOWN_ISSUES.md`:
+security headers on the SPA (`frontend/nginx.conf`) and `ForwardedHeaders` behind a proxy.
 
 ## Known issues and limitations
 
-- Docker Desktop is unavailable on this Windows host; `docker-compose.yml` runtime startup is unverified locally.
+- `docker-compose.yml` is invalid YAML and cannot be started. See `KNOWN_ISSUES.md` item 1.
+- Defects found while writing the documentation are listed in `KNOWN_ISSUES.md` under
+  "Defects found while writing the documentation (2026-12-07)": the Compose file, the missing SPA
+  security headers, the missing `ForwardedHeaders`, the leaver path's unpublished session markers,
+  the 500-instead-of-503 mapping for an unreachable store, the MFA audit row written in a second
+  transaction, the outbox metric names, and replay containment depending on Redis.
 - Shared state is Redis-backed, but the Redis implementation is unverified without a server: `RedisMultiInstanceTests` is skipped unless `ACCESSDESK_REDIS_CONNECTION` is set. The multi-instance guarantees are proven against the in-process store shared by two service containers, which is not Redis.
 - Without `DistributedState:RedisConnectionString` the API still runs, on process-local state; `/health/ready` reports `distributed_state: Degraded` and the deployment must stay single-instance.
 - Hash chaining provides tamper evidence inside SQL Server, not absolute DBA-proof immutability; production requires external WORM/SIEM log retention.
@@ -32,6 +44,9 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 
 ## Verification evidence
 
+- **The documentation pass did not run the suite.** It had no .NET SDK, so every statement in
+  `docs/` about test coverage is read from the tests, not observed. The counts below are from the
+  sessions that did run it.
 - `dotnet build AccessDesk.slnx` (this session, .NET SDK 10.0.404 on Linux): 0 warnings, 0 errors.
 - `dotnet test AccessDesk.slnx` (identity and session work, no SQL Server, no Redis): 84 unit tests and 65 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). Baseline on `feat/transactional-outbox`: 74 unit and 48 integration passed, 7 skipped.
 - The refresh-family, reuse-detection and forced-logout claims are proven by `RefreshTokenFamilyMultiInstanceTests` against two service containers sharing one SQLite database (real transactions, real conditional update) and one shared-state store; the OIDC claims by `OidcSignInIntegrationTests` against a stub provider that serves real discovery, a real JWKS and RS256-signed tokens over HTTP; the MFA claims by `MfaIntegrationTests`. What none of them prove is listed in `docs/IDENTITY_AND_SESSIONS.md`.
@@ -57,7 +72,7 @@ Run `docker compose --profile observability up --build` on a Docker-enabled host
 - `frontend/src/` — React 19 SPA (`App.tsx`, `Layout.tsx`, `AuditLogPage.tsx`, `MyRequestsPage.tsx`, `ApplicationsPage.tsx`, `JmlPage.tsx`, etc.).
 - `frontend/e2e/governance-workflow.test.mjs` — Playwright E2E test covering RBAC route guards, multi-stage approvals, and audit chain verification.
 - `docs/OUTBOX.md` — outbox design, idempotency model, and which claim is proven against which engine.
-- `docs/` — `adr/0001..0006`, `SECURITY_THREAT_MODEL.md`, `RUNBOOK.md`, `TESTING_STRATEGY.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
+- `docs/` — `adr/0001..0011`, `FAILURE_MODES.md`, `RUNBOOK.md`, `THREAT_MODEL.md`, `TESTING.md`, `MIGRATION.md`, `MULTI_INSTANCE.md`, `OUTBOX.md`, `IDENTITY_AND_SESSIONS.md`, `MFA.md`, `ENGINEERING_OVERVIEW.md`, `ENGINEERING_REFERENCE.md`, `prometheus.yml`, `screenshots/`.
 - `.github/workflows/ci.yml` — backend build/vuln-scan/unit/SQL-integration, frontend typecheck/build, and Playwright E2E jobs.
 
 ## Architecture and dependencies
