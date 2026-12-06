@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
@@ -44,33 +44,47 @@ public class AccessRequestRepository : IAccessRequestRepository
         return query;
     }
 
-    public async Task<IEnumerable<AccessRequest>> GetPendingForManagerAsync(int managerId, int page = 1, int pageSize = 20, CancellationToken ct = default)
-        => await _db.AccessRequests
-            .Where(r => r.Status == RequestStatus.PendingManager
-                     && r.Requester.ManagerId == managerId)
+    public async Task<IEnumerable<AccessRequest>> GetPendingForApproverAsync(int approverId, bool includeManagerQueue, bool includeOwnerQueue, int page = 1, int pageSize = 20, CancellationToken ct = default)
+    {
+        var query = BuildPendingForApproverQuery(approverId, includeManagerQueue, includeOwnerQueue);
+        if (query is null)
+            return [];
+
+        return await query
             .Include(r => r.Requester)
             .Include(r => r.Application)
             .OrderBy(r => r.CreatedAt)
             .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 100))
             .Take(Math.Clamp(pageSize, 1, 100))
             .ToListAsync(ct);
+    }
 
-    public async Task<int> CountPendingForManagerAsync(int managerId, CancellationToken ct = default)
-        => await _db.AccessRequests.CountAsync(r => r.Status == RequestStatus.PendingManager && r.Requester.ManagerId == managerId, ct);
+    public async Task<int> CountPendingForApproverAsync(int approverId, bool includeManagerQueue, bool includeOwnerQueue, CancellationToken ct = default)
+    {
+        var query = BuildPendingForApproverQuery(approverId, includeManagerQueue, includeOwnerQueue);
+        return query is null ? 0 : await query.CountAsync(ct);
+    }
 
-    public async Task<IEnumerable<AccessRequest>> GetPendingForOwnerAsync(int ownerId, int page = 1, int pageSize = 20, CancellationToken ct = default)
-        => await _db.AccessRequests
-            .Where(r => r.Status == RequestStatus.PendingOwner
-                     && r.Application.OwnerId == ownerId)
-            .Include(r => r.Requester)
-            .Include(r => r.Application)
-            .OrderBy(r => r.CreatedAt)
-            .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 100))
-            .Take(Math.Clamp(pageSize, 1, 100))
-            .ToListAsync(ct);
+    private IQueryable<AccessRequest>? BuildPendingForApproverQuery(int approverId, bool includeManagerQueue, bool includeOwnerQueue)
+    {
+        IQueryable<AccessRequest>? query = null;
 
-    public async Task<int> CountPendingForOwnerAsync(int ownerId, CancellationToken ct = default)
-        => await _db.AccessRequests.CountAsync(r => r.Status == RequestStatus.PendingOwner && r.Application.OwnerId == ownerId, ct);
+        if (includeManagerQueue)
+        {
+            query = _db.AccessRequests
+                .Where(r => r.Status == RequestStatus.PendingManager && r.Requester.ManagerId == approverId);
+        }
+
+        if (includeOwnerQueue)
+        {
+            var ownerQueue = _db.AccessRequests
+                .Where(r => r.Status == RequestStatus.PendingOwner && r.Application.OwnerId == approverId);
+            // The two queues are disjoint by status, so a union cannot produce duplicates.
+            query = query is null ? ownerQueue : query.Concat(ownerQueue);
+        }
+
+        return query;
+    }
 
     public async Task<IEnumerable<AccessRequest>> GetApprovedByUserAndAppAsync(int userId, int applicationId, CancellationToken ct = default)
         => await _db.AccessRequests
