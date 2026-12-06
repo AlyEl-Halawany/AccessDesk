@@ -30,6 +30,7 @@ builder.Services.AddInfrastructure(builder.Configuration);
 if (!builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<AccessExpiryService>();
+    builder.Services.AddHostedService<OutboxProcessor>();
 }
 
 builder.Services.AddControllers()

@@ -54,4 +54,16 @@ public interface IAccessDeskMetrics
     void RecordSodConflict(bool isBlocking);
     void RecordAccessExpired(int count = 1);
     void RecordExpiryWorkerFailure();
+
+    /// <summary>An outbox message whose handlers all applied their side effect.</summary>
+    void RecordOutboxProcessed(int count = 1);
+
+    /// <summary>An outbox attempt that threw and will be retried.</summary>
+    void RecordOutboxFailed(int count = 1);
+
+    /// <summary>An outbox message that used its last attempt and will not be retried.</summary>
+    void RecordOutboxDeadLettered(int count = 1);
+
+    /// <summary>Age of the oldest undelivered outbox message, as a gauge.</summary>
+    void RecordOutboxLag(TimeSpan lag);
 }

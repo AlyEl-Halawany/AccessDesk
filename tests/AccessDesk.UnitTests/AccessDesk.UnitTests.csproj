@@ -21,8 +21,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AccessDesk.Application\AccessDesk.Application.csproj" />
     <ProjectReference Include="..\..\src\AccessDesk.Domain\AccessDesk.Domain.csproj" />
+    <!-- The outbox processor and its readiness check live in Infrastructure and are unit
+         tested against a fake store, so this reference is direct. -->
+    <ProjectReference Include="..\..\src\AccessDesk.Infrastructure\AccessDesk.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
