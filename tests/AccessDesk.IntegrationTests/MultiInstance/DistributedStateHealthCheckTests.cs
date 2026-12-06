@@ -56,6 +56,8 @@ public class DistributedStateHealthCheckTests
         public string BackendName => "redis";
         public bool IsSharedAcrossProcesses => true;
         public Task<string?> GetStringAsync(string key, CancellationToken ct = default) => _inner.GetStringAsync(key, ct);
+        public Task<IReadOnlyDictionary<string, string?>> GetStringsAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default)
+            => _inner.GetStringsAsync(keys, ct);
         public Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default)
             => _inner.SetStringAsync(key, value, timeToLive, ct);
         public Task<bool> SetStringIfAbsentAsync(string key, string value, TimeSpan timeToLive, CancellationToken ct = default)

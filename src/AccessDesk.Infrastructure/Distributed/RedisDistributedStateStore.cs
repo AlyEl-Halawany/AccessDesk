@@ -74,6 +74,30 @@ return {current, ttl}");
         return value.IsNullOrEmpty ? null : value.ToString();
     }
 
+    public async Task<IReadOnlyDictionary<string, string?>> GetStringsAsync(
+        IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        if (keys.Count == 0)
+            return new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        var db = await GetDatabaseAsync(ct);
+        var redisKeys = keys.Select(key => (RedisKey)Key(key)).ToArray();
+
+        // MGET is one round trip for the whole set, which is the point: an authenticated request
+        // needs the token version and the session verdict together.
+        var values = await ExecuteAsync(() => db.StringGetAsync(redisKeys), keys.First(), ct);
+
+        var result = new Dictionary<string, string?>(keys.Count, StringComparer.Ordinal);
+        var index = 0;
+        foreach (var key in keys)
+        {
+            var value = values[index++];
+            result[key] = value.IsNullOrEmpty ? null : value.ToString();
+        }
+
+        return result;
+    }
+
     public async Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken ct = default)
     {
         var db = await GetDatabaseAsync(ct);

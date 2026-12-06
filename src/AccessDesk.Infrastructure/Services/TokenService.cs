@@ -22,6 +22,12 @@ public class TokenService
 {
     public const string TokenVersionClaim = "tv";
 
+    /// <summary>
+    /// Session id claim. It ties an access token to one row in <c>UserSessions</c>, which is what
+    /// makes "end this session" take effect on a stateless JWT before the token expires.
+    /// </summary>
+    public const string SessionIdClaim = "sid";
+
     private readonly JwtSettings _jwtSettings;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly AccessDeskDbContext _db;
