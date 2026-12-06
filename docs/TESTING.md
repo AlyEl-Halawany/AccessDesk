@@ -18,6 +18,17 @@ observe.
 | Real relational | `OutboxTransactionTests`, `MultiInstance/*` | SQLite in shared-cache mode | transactions, unique indexes, conditional updates |
 | Real SQL Server | `SqlServerConcurrencyTests`, `SqlServerOutboxTests` | SQL Server | `rowversion`, and the production schema doing what SQLite did |
 | Real Redis | `RedisMultiInstanceTests` | Redis | the Lua scripts, TTLs and wire behaviour |
+
+### The authorization specification table
+
+`tests/AccessDesk.UnitTests/Authorization` is one row per question the product asks, phrased the
+way the product states it ("another manager cannot approve a request from someone else's team"),
+with a principal and a resource snapshot going in and a decision coming out. No web host, no
+database, no mocks. Adding a rule means adding a row. The same folder pins that every action has
+exactly one policy, that no policy admits an anonymous caller, and that the administrative
+override stays confined to the two decisions that need it. `ResourceAuthorizationIntegrationTests`
+then proves the same rules at the HTTP boundary, which is where a route gate and a resource rule
+would otherwise drift apart.
 | End to end | `frontend/e2e/governance-workflow.test.mjs` | Chromium + Vite + API + SQL Server | a person can complete a governance workflow through the UI |
 
 ### Unit

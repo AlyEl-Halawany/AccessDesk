@@ -1,6 +1,7 @@
 using FluentValidation;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Behaviors;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
@@ -25,6 +26,13 @@ public static class ApplicationServiceExtensions
         services.AddScoped<IOutboxHandler, NotificationOutboxHandler>();
         services.AddScoped<IOutboxHandler, EmailOutboxHandler>();
         services.AddScoped<OutboxHandlerDispatcher>();
+
+        // Resource-aware authorization: one catalogue of rules, one stateless engine. Both are
+        // singletons because a decision is a pure function of the principal and the resource
+        // facts handed to it, so nothing here holds request state.
+        services.AddSingleton(AccessPolicyCatalog.Default);
+        services.AddSingleton<IAccessPolicyCatalog>(AccessPolicyCatalog.Default);
+        services.AddSingleton<IAccessAuthorization, AccessAuthorization>();
 
         // Register all FluentValidation validators from this assembly
         services.AddValidatorsFromAssembly(typeof(ApplicationServiceExtensions).Assembly);

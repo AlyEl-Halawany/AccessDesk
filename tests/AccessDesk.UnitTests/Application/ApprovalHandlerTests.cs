@@ -2,6 +2,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using AccessDesk.Application.AccessRequests.Commands;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -18,6 +19,12 @@ public class ApprovalHandlerTests
     private readonly Mock<INotificationRepository> _notifications = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICorrelationContext> _correlation = new();
+
+    // The real engine and the real rule book: these handlers no longer carry authorization
+    // logic of their own, so the tests exercise the same rules the running system uses.
+    private readonly AccessAuthorization _authorization = new(AccessPolicyCatalog.Default);
+
+    private static AccessPrincipal Approver(int id, params string[] roles) => new(id, roles);
 
     public ApprovalHandlerTests()
     {
@@ -46,8 +53,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 999), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, Approver(999, Roles.Manager)), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not the manager");
@@ -60,8 +67,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 10), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, Approver(10, Roles.Manager)), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("Self-approval");
@@ -74,8 +81,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, Approver(20, Roles.Manager)), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.PendingOwner);
@@ -91,9 +98,9 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
         var result = await handler.Handle(
-            new ApproveRequestCommand(1, ApproverId: 20, Note: "  Approved for the Q4 migration.  "), CancellationToken.None);
+            new ApproveRequestCommand(1, Approver(20, Roles.Manager), Note: "  Approved for the Q4 migration.  "), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         _auditLogs.Verify(a => a.AddAsync(
@@ -109,8 +116,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new RejectRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<RejectRequestHandler>.Instance);
-        var result = await handler.Handle(new RejectRequestCommand(1, ApproverId: 30, Reason: "Access not needed"), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<RejectRequestHandler>.Instance);
+        var result = await handler.Handle(new RejectRequestCommand(1, Approver(30, Roles.AppOwner), Reason: "Access not needed"), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.Rejected);
@@ -124,8 +131,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new CancelRequestHandler(
-            _requests.Object, _auditLogs.Object, _unitOfWork.Object, _correlation.Object, NullLogger<CancelRequestHandler>.Instance);
-        var result = await handler.Handle(new CancelRequestCommand(1, RequesterId: 999), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<CancelRequestHandler>.Instance);
+        var result = await handler.Handle(new CancelRequestCommand(1, Approver(999, Roles.Employee)), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("only cancel your own");
@@ -142,8 +149,9 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(
+            new ApproveRequestCommand(1, Approver(20, Roles.Manager, Roles.AppOwner)), CancellationToken.None);
 
         result.Success.Should().BeTrue();
         req.Status.Should().Be(RequestStatus.Approved);
@@ -159,8 +167,8 @@ public class ApprovalHandlerTests
         _requests.Setup(r => r.GetByIdWithDetailsAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(req);
 
         var handler = new ApproveRequestHandler(
-            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, NullLogger<ApproveRequestHandler>.Instance);
-        var result = await handler.Handle(new ApproveRequestCommand(1, ApproverId: 20), CancellationToken.None);
+            _requests.Object, _auditLogs.Object, _notifications.Object, _unitOfWork.Object, _correlation.Object, _authorization, NullLogger<ApproveRequestHandler>.Instance);
+        var result = await handler.Handle(new ApproveRequestCommand(1, Approver(20, Roles.Manager)), CancellationToken.None);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not awaiting approval");

@@ -205,7 +205,7 @@ npm run test:e2e
 ## Engineering Documentation
 
 - **Failure Modes:** [`docs/FAILURE_MODES.md`](docs/FAILURE_MODES.md): Redis unreachable by operation, lost Redis data, outbox lag and dead letters, simultaneous approvals, refresh-token replay, a writer dying under the audit lease, and the database going away. Behaviour, detection and recovery for each.
-- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT & refresh rotation, `0003` Hash-chained audit log, `0004` RowVersion & unit of work, `0005` Transactional outbox, `0006` OIDC seam, `0007` Redis for shared state, `0008` Audit lease held to commit, `0009` Revocation read per validation, `0010` Replay revokes the account, `0011` Authorization policy layer (proposed))
+- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT & refresh rotation, `0003` Hash-chained audit log, `0004` RowVersion & unit of work, `0005` Transactional outbox, `0006` OIDC seam, `0007` Redis for shared state, `0008` Audit lease held to commit, `0009` Revocation read per validation, `0010` Replay revokes the account, `0011` Resource-aware authorization)
 - **Threat Model:** [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): assets, trust boundaries, and the threats this design's own surfaces make possible.
 - **Operations Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md): first sixty seconds of an incident, recovery procedures, dead-letter replay, security events.
 - **Testing:** [`docs/TESTING.md`](docs/TESTING.md): what each tier proves, the two-instance harness and its limits, the gated SQL Server and Redis tests, the mutation check for the audit lease.

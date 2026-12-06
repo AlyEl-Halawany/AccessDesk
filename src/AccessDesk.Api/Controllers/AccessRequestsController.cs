@@ -4,8 +4,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Application.AccessRequests.Commands;
 using AccessDesk.Application.AccessRequests.Queries;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -30,6 +32,16 @@ public class AccessRequestsController : ControllerBase
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    /// <summary>The caller, as the authorization layer reasons about them.</summary>
+    private AccessPrincipal CurrentPrincipal => AccessPrincipalFactory.FromClaims(User);
+
+    /// <summary>
+    /// Turns an authorization failure into a status. A caller with no standing on the resource is
+    /// refused; a caller asking for something the workflow forbids is told what the rule is.
+    /// </summary>
+    private IActionResult Denied(AccessDenialKind? kind, string? message) =>
+        AccessDenialResult.For(kind, message);
+
     [HttpGet("my")]
     public async Task<IActionResult> GetMyRequests(
         [FromQuery] int page = 1,
@@ -52,8 +64,7 @@ public class AccessRequestsController : ControllerBase
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
-        bool isAdmin = User.IsInRole(Roles.SecurityAdmin);
-        var result = await _mediator.Send(new GetRequestByIdQuery(id, CurrentUserId, isAdmin));
+        var result = await _mediator.Send(new GetRequestByIdQuery(id, CurrentPrincipal));
         if (result is null) return NotFound();
         return Ok(result);
     }
@@ -79,24 +90,24 @@ public class AccessRequestsController : ControllerBase
     }
 
     [HttpPost("{id:int}/approve")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.ApproveRequest)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Approve(int id, [FromBody] ApproveBody body)
     {
-        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentUserId, body.Note));
+        var result = await _mediator.Send(new ApproveRequestCommand(id, CurrentPrincipal, body.Note));
 
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request approved successfully." });
     }
 
     [HttpPost("{id:int}/reject")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.RejectRequest)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Reject(int id, [FromBody] RejectBody body)
     {
-        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentUserId, body.Reason));
+        var result = await _mediator.Send(new RejectRequestCommand(id, CurrentPrincipal, body.Reason));
 
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request rejected." });
     }
 
@@ -104,18 +115,20 @@ public class AccessRequestsController : ControllerBase
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Cancel(int id)
     {
-        var result = await _mediator.Send(new CancelRequestCommand(id, CurrentUserId));
-        if (!result.Success) return BadRequest(new { message = result.ErrorMessage });
+        var result = await _mediator.Send(new CancelRequestCommand(id, CurrentPrincipal));
+        if (!result.Success) return Denied(result.DenialKind, result.ErrorMessage);
         return Ok(new { message = "Request cancelled." });
     }
 
     [HttpGet("pending")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.AppOwner}")]
+    [Authorize(Policy = AccessRoutePolicies.ApproveRequest)]
     public async Task<IActionResult> GetPendingApprovals([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
     {
-        // Both queues when the caller holds both roles; otherwise the one they hold.
-        bool includeManagerQueue = User.IsInRole(Roles.Manager);
-        bool includeOwnerQueue = User.IsInRole(Roles.AppOwner);
+        // Both queues when the caller holds both roles; otherwise the one they hold. This selects
+        // which queue to show; the repository still filters both queues by the caller's actual
+        // reporting line and ownership.
+        bool includeManagerQueue = CurrentPrincipal.HasRole(Roles.Manager);
+        bool includeOwnerQueue = CurrentPrincipal.HasRole(Roles.AppOwner);
         var result = await _mediator.Send(
             new GetPendingApprovalsQuery(CurrentUserId, includeManagerQueue, includeOwnerQueue, page, pageSize), ct);
         return Ok(result);
@@ -123,7 +136,7 @@ public class AccessRequestsController : ControllerBase
 
     /// <summary>Lists requests flagged for SecurityAdmin SoD conflict resolution.</summary>
     [HttpGet("flagged")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ResolveSodConflict)]
     public async Task<IActionResult> GetFlaggedRequests([FromServices] AccessDeskDbContext db, CancellationToken ct)
     {
         var flagged = await db.AccessRequests
@@ -151,7 +164,7 @@ public class AccessRequestsController : ControllerBase
     }
 
     [HttpPost("{id:int}/sod-resolve")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ResolveSodConflict)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> ResolveSodConflict(
         int id,
@@ -161,10 +174,20 @@ public class AccessRequestsController : ControllerBase
         [FromServices] INotificationRepository notifications,
         [FromServices] IUnitOfWork unitOfWork,
         [FromServices] ICorrelationContext correlation,
+        [FromServices] IAccessAuthorization authorization,
         CancellationToken ct)
     {
         var request = await requests.GetByIdWithDetailsAsync(id, ct);
         if (request is null) return NotFound();
+
+        // The override is a policy path, not an implicit consequence of the administrator role:
+        // it reaches flagged requests only, never the administrator's own request, and the audit
+        // entry below records that an override was used.
+        var decision = authorization.Authorize(
+            CurrentPrincipal, AccessAction.ResolveSodConflict, AccessRequestResource.From(request));
+
+        if (!decision.IsAllowed)
+            return Denied(decision.DenialKind, decision.DenialReason);
 
         var oldStatus = request.Status.ToString();
         request.ResolveSodConflict(body.Allow, body.Note, CurrentUserId);
@@ -176,9 +199,9 @@ public class AccessRequestsController : ControllerBase
                 EntityTypes.AccessRequest,
                 request.Id,
                 CurrentUserId,
-                details: body.Allow
+                details: decision.AnnotateAuditDetails(body.Allow
                     ? $"Cleared by SecurityAdmin. Note: {body.Note}"
-                    : $"Rejected by SecurityAdmin: {request.RejectionReason}",
+                    : $"Rejected by SecurityAdmin: {request.RejectionReason}"),
                 oldValues: oldStatus,
                 newValues: request.Status.ToString(),
                 accessRequestId: request.Id,

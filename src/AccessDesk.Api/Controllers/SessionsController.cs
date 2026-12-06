@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Infrastructure.Services;
@@ -72,7 +73,7 @@ public class SessionsController : ControllerBase
 
     /// <summary>Another user's sessions. Security administrators only.</summary>
     [HttpGet("users/{userId:int}/sessions")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.AdministerSessions)]
     public async Task<IActionResult> GetUserSessions(int userId, CancellationToken ct)
     {
         var sessions = await _sessions.ListForUserAsync(userId, currentSessionId: null, ct);
@@ -81,7 +82,7 @@ public class SessionsController : ControllerBase
 
     /// <summary>Ends one session belonging to another user, and audits it. Security administrators only.</summary>
     [HttpDelete("users/{userId:int}/sessions/{sessionId:guid}")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.AdministerSessions)]
     public async Task<IActionResult> EndUserSession(int userId, Guid sessionId, CancellationToken ct)
     {
         var (actorId, _) = Caller();

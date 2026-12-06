@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -13,7 +14,7 @@ namespace AccessDesk.Api.Controllers;
 
 [ApiController]
 [Route("api/sod-conflicts")]
-[Authorize(Roles = Roles.SecurityAdmin)]
+[Authorize(Policy = AccessRoutePolicies.ManageSodRules)]
 public class SodConflictsController : ControllerBase
 {
     private readonly ISodConflictRepository _conflicts;

@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Api.Authorization;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Application.Common.Outbox.Messages;
@@ -26,6 +28,7 @@ public class ReviewsController : ControllerBase
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
     private readonly IOutbox _outbox;
+    private readonly IAccessAuthorization _authorization;
 
     public ReviewsController(
         AccessDeskDbContext db,
@@ -34,7 +37,8 @@ public class ReviewsController : ControllerBase
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
-        IOutbox outbox)
+        IOutbox outbox,
+        IAccessAuthorization authorization)
     {
         _db = db;
         _reviews = reviews;
@@ -43,13 +47,17 @@ public class ReviewsController : ControllerBase
         _unitOfWork = unitOfWork;
         _correlation = correlation;
         _outbox = outbox;
+        _authorization = authorization;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    /// <summary>The caller, as the authorization layer reasons about them.</summary>
+    private AccessPrincipal CurrentPrincipal => AccessPrincipalFactory.FromClaims(User);
+
     [HttpGet]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ViewReviewCampaigns)]
     public async Task<IActionResult> GetAll(CancellationToken ct)
     {
         var campaigns = await _db.AccessReviews
@@ -78,7 +86,7 @@ public class ReviewsController : ControllerBase
     }
 
     [HttpGet("my-pending")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.SecurityAdmin}")]
+    [Authorize(Policy = AccessRoutePolicies.ViewReviewQueue)]
     public async Task<IActionResult> GetMyPending(CancellationToken ct)
     {
         var items = await _reviews.GetPendingItemsForReviewerAsync(CurrentUserId, ct);
@@ -103,7 +111,7 @@ public class ReviewsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.StartReviewCampaign)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> StartCampaign([FromBody] StartReviewBody body, CancellationToken ct)
     {
@@ -188,7 +196,7 @@ public class ReviewsController : ControllerBase
     }
 
     [HttpPost("items/{itemId:int}/decide")]
-    [Authorize(Roles = $"{Roles.Manager},{Roles.SecurityAdmin}")]
+    [Authorize(Policy = AccessRoutePolicies.DecideReviewItem)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> DecideItem(int itemId, [FromBody] DecideReviewItemBody body, CancellationToken ct)
     {
@@ -200,15 +208,15 @@ public class ReviewsController : ControllerBase
 
         if (item is null) return NotFound();
 
-        if (item.ReviewerId != CurrentUserId && !User.IsInRole(Roles.SecurityAdmin))
-            return Forbid();
+        // Who may decide this item is the DecideReviewItem policy's question: the assigned
+        // reviewer, or a security administrator whose override is recorded on the audit entry
+        // below. Deciding your own access and re-deciding a decided item are the same policy's
+        // business, so they are not re-checked here.
+        var decision = _authorization.Authorize(
+            CurrentPrincipal, AccessAction.DecideReviewItem, ReviewItemResource.From(item));
 
-        // SecurityAdmins can decide any item, so they must not be able to decide their own.
-        if (item.AccessRequest.RequesterId == CurrentUserId)
-            return BadRequest(new { message = "You cannot decide a review item for your own access." });
-
-        if (item.Decision is not null)
-            return BadRequest(new { message = "This review item has already been decided." });
+        if (!decision.IsAllowed)
+            return AccessDenialResult.For(decision);
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
@@ -244,7 +252,8 @@ public class ReviewsController : ControllerBase
                 item.Id,
                 CurrentUserId,
                 correlationId: _correlation.CorrelationId,
-                details: $"Review '{item.AccessReview.Name}' for {item.AccessRequest.Requester.FullName} on {item.AccessRequest.Application.Name}. Note: {body.Note}",
+                details: decision.AnnotateAuditDetails(
+                    $"Review '{item.AccessReview.Name}' for {item.AccessRequest.Requester.FullName} on {item.AccessRequest.Application.Name}. Note: {body.Note}"),
                 accessRequestId: item.AccessRequestId), token);
 
             await _unitOfWork.SaveChangesAsync(token);
