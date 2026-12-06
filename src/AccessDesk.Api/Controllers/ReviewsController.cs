@@ -1,4 +1,4 @@
-using System.Security.Claims;
+﻿using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -200,6 +200,10 @@ public class ReviewsController : ControllerBase
         if (item.ReviewerId != CurrentUserId && !User.IsInRole(Roles.SecurityAdmin))
             return Forbid();
 
+        // SecurityAdmins can decide any item, so they must not be able to decide their own.
+        if (item.AccessRequest.RequesterId == CurrentUserId)
+            return BadRequest(new { message = "You cannot decide a review item for your own access." });
+
         if (item.Decision is not null)
             return BadRequest(new { message = "This review item has already been decided." });
 
@@ -207,11 +211,11 @@ public class ReviewsController : ControllerBase
         {
             if (body.Confirm)
             {
-                item.Confirm(body.Note);
+                item.Confirm(body.Note, CurrentUserId);
             }
             else
             {
-                item.Revoke(body.Note);
+                item.Revoke(body.Note, CurrentUserId);
                 if (item.AccessRequest.Status == RequestStatus.Approved)
                     item.AccessRequest.Expire();
 

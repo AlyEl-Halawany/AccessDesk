@@ -1,4 +1,5 @@
-using AccessDesk.Domain.Common;
+﻿using AccessDesk.Domain.Common;
+using AccessDesk.Domain.Exceptions;
 
 namespace AccessDesk.Domain.Entities;
 
@@ -48,20 +49,36 @@ public class AccessReviewItem : BaseEntity
 
     public bool IsOverdue(DateTime dueDate) => Decision is null && DateTime.UtcNow > dueDate;
 
-    public void Confirm(string? note = null)
+    public void Confirm(string? note = null, int? actingUserId = null)
     {
+        EnsureReviewerIsNotRequester(actingUserId);
         Decision = ReviewDecision.Confirmed;
         ReviewNote = note;
         DecidedAt = DateTime.UtcNow;
         Touch();
     }
 
-    public void Revoke(string? note = null)
+    public void Revoke(string? note = null, int? actingUserId = null)
     {
+        EnsureReviewerIsNotRequester(actingUserId);
         Decision = ReviewDecision.Revoked;
         ReviewNote = note;
         DecidedAt = DateTime.UtcNow;
         Touch();
+    }
+
+    /// <summary>
+    /// Same rule the approval flow enforces: nobody signs off on their own access.
+    /// A SecurityAdmin can decide any review item, so without this guard an admin
+    /// could confirm their own entitlement during a campaign.
+    /// </summary>
+    private void EnsureReviewerIsNotRequester(int? actingUserId)
+    {
+        if (actingUserId.HasValue && AccessRequest is not null
+            && AccessRequest.RequesterId == actingUserId.Value)
+        {
+            throw new DomainAuthorizationException("Reviewers cannot decide a review item for their own access.");
+        }
     }
 }
 

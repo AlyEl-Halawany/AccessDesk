@@ -107,4 +107,20 @@ public class DomainAuditAndUserTests
 
         log.ComputeHash().Should().Be(log.RecordHash);
     }
+
+    [Fact]
+    public void AccessReviewItem_Confirm_WhenActorIsTheRequester_Throws()
+    {
+        var item = new AccessReviewItem
+        {
+            AccessRequestId = 1,
+            ReviewerId = 7,
+            AccessRequest = AccessRequest.Create(7, 1, AccessLevel.Read, "Valid justification for the review test.", 30)
+        };
+
+        var act = () => item.Confirm("still needed", actingUserId: 7);
+
+        act.Should().Throw<DomainAuthorizationException>();
+        item.Decision.Should().BeNull();
+    }
 }
