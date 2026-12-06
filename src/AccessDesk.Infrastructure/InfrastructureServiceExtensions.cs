@@ -6,6 +6,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
@@ -74,6 +77,32 @@ public static class InfrastructureServiceExtensions
         services.AddHttpClient(OidcExternalIdentityProvider.HttpClientName);
         services.AddSingleton<IExternalIdentityProvider, OidcExternalIdentityProvider>();
         services.AddScoped<ExternalIdentityService>();
+
+        // --- Second factor ---
+        services.Configure<MfaOptions>(configuration.GetSection(MfaOptions.SectionName));
+        services.AddScoped<IMfaChallengeStore, MfaChallengeStore>();
+        services.AddScoped<ISecondFactorVerifier>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<MfaOptions>>().Value;
+
+            if (string.Equals(options.Provider, "Mock", StringComparison.OrdinalIgnoreCase))
+            {
+                var environment = sp.GetRequiredService<IHostEnvironment>();
+                if (environment.IsProduction())
+                {
+                    throw new InvalidOperationException(
+                        "Authentication:Mfa:Provider=Mock must not be used in Production. Configure a real factor.");
+                }
+
+                return new MockSecondFactorVerifier(Options.Create(options));
+            }
+
+            return new TotpSecondFactorVerifier(
+                sp.GetRequiredService<UserManager<ApplicationUser>>(),
+                sp.GetRequiredService<IDistributedStateStore>(),
+                sp.GetRequiredService<ILogger<TotpSecondFactorVerifier>>());
+        });
+        services.AddScoped<MfaService>();
 
         // --- Observability & Worker State ---
         services.AddSingleton<IAccessDeskMetrics, AccessDeskMetrics>();
