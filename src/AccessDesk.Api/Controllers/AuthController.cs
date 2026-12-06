@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -19,6 +20,8 @@ public class AuthController : ControllerBase
     private readonly TokenService _tokenService;
     private readonly ITokenRevocationStore _revocationStore;
     private readonly IExternalIdentityProvider _externalIdp;
+    private readonly ExternalIdentityService _externalIdentity;
+    private readonly OidcSettings _oidcSettings;
     private readonly ILogger<AuthController> _logger;
 
     public AuthController(
@@ -27,6 +30,8 @@ public class AuthController : ControllerBase
         TokenService tokenService,
         ITokenRevocationStore revocationStore,
         IExternalIdentityProvider externalIdp,
+        ExternalIdentityService externalIdentity,
+        IOptions<OidcSettings> oidcSettings,
         ILogger<AuthController> logger)
     {
         _userManager = userManager;
@@ -34,6 +39,8 @@ public class AuthController : ControllerBase
         _tokenService = tokenService;
         _revocationStore = revocationStore;
         _externalIdp = externalIdp;
+        _externalIdentity = externalIdentity;
+        _oidcSettings = oidcSettings.Value;
         _logger = logger;
     }
 
@@ -44,6 +51,12 @@ public class AuthController : ControllerBase
     [ProducesResponseType(401)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request, CancellationToken ct)
     {
+        // A deployment that has moved to the external provider can turn the password endpoint
+        // off; development and any deployment that has not migrated keeps it on.
+        if (!_oidcSettings.AllowLocalLogin)
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { message = "Local sign-in is disabled. Use the configured identity provider." });
+
         var user = await _userManager.FindByEmailAsync(request.Email);
         if (user is null || !user.IsActive)
             return Unauthorized(new { message = "Invalid credentials." });
@@ -162,20 +175,62 @@ public class AuthController : ControllerBase
             string.IsNullOrWhiteSpace(userAgent) ? null : userAgent);
     }
 
+    /// <summary>
+    /// Exchanges an id token from the configured OpenID Connect provider for an AccessDesk
+    /// session. The token is validated against the provider's published metadata and signing
+    /// keys; the local account it maps to is what holds the roles.
+    /// </summary>
+    [HttpPost("external")]
+    [AllowAnonymous]
+    [EnableRateLimiting("login")]
+    [ProducesResponseType(typeof(LoginResponse), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> ExternalLogin([FromBody] ExternalLoginRequest request, CancellationToken ct)
+    {
+        var result = await _externalIdentity.SignInAsync(
+            request.IdToken, SessionContextFromRequest(), ct);
+
+        switch (result.Status)
+        {
+            case ExternalSignInStatus.Succeeded:
+                var tokens = result.Tokens!;
+                return Ok(new LoginResponse(
+                    AccessToken: tokens.AccessToken,
+                    RefreshToken: tokens.RefreshToken,
+                    ExpiresAt: tokens.AccessTokenExpiresAt,
+                    SessionId: tokens.SessionId,
+                    User: new UserInfo(
+                        result.UserId!.Value,
+                        result.DisplayName ?? result.Email ?? string.Empty,
+                        result.Email ?? string.Empty,
+                        result.Roles)));
+
+            case ExternalSignInStatus.NotEnabled:
+                return BadRequest(new { message = result.Reason });
+
+            default:
+                return Unauthorized(new { message = result.Reason });
+        }
+    }
+
     [HttpGet("providers")]
     [AllowAnonymous]
     public IActionResult Providers()
     {
         return Ok(new
         {
-            localEnabled = true,
-            externalProvider = _externalIdp.IsEnabled ? _externalIdp.ProviderName : null
+            localEnabled = _oidcSettings.AllowLocalLogin,
+            externalProvider = _externalIdp.IsEnabled ? _externalIdp.ProviderName : null,
+            authority = _externalIdp.IsEnabled ? _oidcSettings.Authority : null,
+            clientId = _externalIdp.IsEnabled ? _oidcSettings.ClientId : null,
+            scopes = _externalIdp.IsEnabled ? new[] { "openid", "profile", "email" } : Array.Empty<string>()
         });
     }
 }
 
 public record LoginRequest(string Email, string Password);
 public record RefreshRequest(string RefreshToken);
+public record ExternalLoginRequest(string IdToken);
 public record LoginResponse(
     string AccessToken,
     string RefreshToken,
