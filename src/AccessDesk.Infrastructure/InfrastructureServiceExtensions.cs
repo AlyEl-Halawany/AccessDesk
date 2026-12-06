@@ -81,6 +81,7 @@ public static class InfrastructureServiceExtensions
         services.AddHealthChecks()
             .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
             .AddCheck<DatabaseHealthCheck>("database", tags: ["ready"])
+            .AddCheck<DistributedStateHealthCheck>("distributed_state", tags: ["ready"])
             .AddCheck<ExpiryWorkerHealthCheck>("expiry_worker", tags: ["ready"])
             .AddCheck<OutboxHealthCheck>("outbox", tags: ["ready"])
             .AddCheck<SmtpHealthCheck>("smtp", failureStatus: HealthStatus.Degraded, tags: ["ready"]);
