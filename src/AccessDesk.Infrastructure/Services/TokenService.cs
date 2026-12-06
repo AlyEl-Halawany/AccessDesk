@@ -99,8 +99,20 @@ public class TokenService
     /// Starts a session: one row in <c>UserSessions</c> and the first refresh token of its
     /// family, both in one save so a session never exists without the token that identifies it.
     /// </summary>
-    public async Task<IssuedTokens> StartSessionAsync(
+    public Task<IssuedTokens> StartSessionAsync(
         ApplicationUser user, SessionContext context, CancellationToken ct = default)
+        => StartSessionAsync(user, context, auditEntry: null, ct);
+
+    /// <summary>
+    /// Starts a session and the audit row that explains it in the same save, so there is never a
+    /// working session without the record of what authorised it. The row is built from the
+    /// session id because that is what it refers to.
+    /// </summary>
+    public async Task<IssuedTokens> StartSessionAsync(
+        ApplicationUser user,
+        SessionContext context,
+        Func<Guid, AuditLog>? auditEntry,
+        CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
         var session = CreateSession(user, context, now);
@@ -115,6 +127,9 @@ public class TokenService
             TokenHash = HashToken(refreshTokenValue),
             ExpiresAt = session.ExpiresAt
         });
+
+        if (auditEntry is not null)
+            _db.Set<AuditLog>().Add(auditEntry(session.Id));
 
         await _db.SaveChangesAsync(ct);
         await MarkSessionActiveAsync(session, ct);
