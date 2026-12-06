@@ -42,6 +42,7 @@ public class GovernanceWorkflowIntegrationTests : IClassFixture<AccessDeskWebApp
         readyBody.Should().Contain("database");
         readyBody.Should().Contain("expiry_worker");
         readyBody.Should().Contain("outbox");
+        readyBody.Should().Contain("distributed_state");
 
         var metrics = await client.GetAsync("/metrics");
         metrics.StatusCode.Should().Be(HttpStatusCode.OK);
