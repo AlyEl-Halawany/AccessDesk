@@ -15,6 +15,20 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    container_name: accessdesk-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   mailhog:
     image: mailhog/mailhog:latest
     container_name: accessdesk-mailhog
@@ -30,12 +44,27 @@ services:
     depends_on:
       sqlserver:
         condition: service_healthy
-      mailhog:
+      redis:
+    image: redis:7-alpine
+    container_name: accessdesk-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mailhog:
         condition: service_started
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=AccessDeskDb;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD before starting Compose};TrustServerCertificate=True;MultipleActiveResultSets=true"
       Jwt__Secret: "${JWT_SECRET:?Set JWT_SECRET before starting Compose}"
+      DistributedState__RedisConnectionString: "redis:6379"
       Smtp__Host: "mailhog"
       Smtp__Port: "1025"
       Cors__AllowedOrigins__0: "http://localhost:3000"
@@ -71,3 +100,4 @@ services:
 
 volumes:
   sqldata:
+  redisdata:
