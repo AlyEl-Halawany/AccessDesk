@@ -21,6 +21,7 @@ public class AuthController : ControllerBase
     private readonly ITokenRevocationStore _revocationStore;
     private readonly IExternalIdentityProvider _externalIdp;
     private readonly ExternalIdentityService _externalIdentity;
+    private readonly MfaService _mfa;
     private readonly OidcSettings _oidcSettings;
     private readonly ILogger<AuthController> _logger;
 
@@ -31,6 +32,7 @@ public class AuthController : ControllerBase
         ITokenRevocationStore revocationStore,
         IExternalIdentityProvider externalIdp,
         ExternalIdentityService externalIdentity,
+        MfaService mfa,
         IOptions<OidcSettings> oidcSettings,
         ILogger<AuthController> logger)
     {
@@ -40,6 +42,7 @@ public class AuthController : ControllerBase
         _revocationStore = revocationStore;
         _externalIdp = externalIdp;
         _externalIdentity = externalIdentity;
+        _mfa = mfa;
         _oidcSettings = oidcSettings.Value;
         _logger = logger;
     }
@@ -68,6 +71,22 @@ public class AuthController : ControllerBase
                 return Unauthorized(new { message = "Account locked. Try again later." });
 
             return Unauthorized(new { message = "Invalid credentials." });
+        }
+
+        // The password is correct, but this account owes a second factor before it gets a
+        // session. The challenge carries only the user id and is redeemed once, in shared state.
+        if (user.TwoFactorEnabled)
+        {
+            var challenge = await _mfa.IssueChallengeAsync(user, ct);
+            _logger.LogInformation("User {UserId} must complete a second factor to finish signing in", user.Id);
+
+            return Ok(new
+            {
+                mfaRequired = true,
+                challengeId = challenge.ChallengeId,
+                expiresAt = challenge.ExpiresAt,
+                factor = challenge.Factor
+            });
         }
 
         await _revocationStore.SetMinimumValidTokenVersionAsync(user.Id, user.TokenVersion, ct);
@@ -175,6 +194,64 @@ public class AuthController : ControllerBase
             string.IsNullOrWhiteSpace(userAgent) ? null : userAgent);
     }
 
+    /// <summary>Starts second-factor enrolment and returns the key an authenticator app scans.</summary>
+    [HttpPost("mfa/enroll")]
+    [Authorize]
+    public async Task<IActionResult> EnrollSecondFactor(CancellationToken ct)
+    {
+        var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user is null) return NotFound();
+
+        var enrollment = await _mfa.BeginEnrollmentAsync(user);
+        return Ok(new
+        {
+            sharedKey = enrollment.SharedKey,
+            otpAuthUri = enrollment.OtpAuthUri,
+            factor = _mfa.FactorName
+        });
+    }
+
+    /// <summary>Confirms enrolment with a code, after which every sign-in requires the factor.</summary>
+    [HttpPost("mfa/confirm")]
+    [Authorize]
+    public async Task<IActionResult> ConfirmSecondFactor([FromBody] MfaCodeRequest request, CancellationToken ct)
+    {
+        var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user is null) return NotFound();
+
+        if (!await _mfa.ConfirmEnrollmentAsync(user, request.Code, ct))
+            return BadRequest(new { message = "The verification code is not valid." });
+
+        return Ok(new { message = "Two-factor authentication is enabled.", factor = _mfa.FactorName });
+    }
+
+    /// <summary>Completes a sign-in that was challenged for a second factor.</summary>
+    [HttpPost("mfa/verify")]
+    [AllowAnonymous]
+    [EnableRateLimiting("login")]
+    public async Task<IActionResult> VerifySecondFactor([FromBody] MfaVerifyRequest request, CancellationToken ct)
+    {
+        var result = await _mfa.CompleteAsync(
+            request.ChallengeId, request.Code, SessionContextFromRequest(), ct);
+
+        if (result.Status != MfaSignInStatus.Succeeded)
+            return Unauthorized(new { message = result.Reason });
+
+        var tokens = result.Tokens!;
+        return Ok(new LoginResponse(
+            AccessToken: tokens.AccessToken,
+            RefreshToken: tokens.RefreshToken,
+            ExpiresAt: tokens.AccessTokenExpiresAt,
+            SessionId: tokens.SessionId,
+            User: new UserInfo(
+                result.User!.Id,
+                result.User.FullName,
+                result.User.Email ?? string.Empty,
+                result.Roles)));
+    }
+
     /// <summary>
     /// Exchanges an id token from the configured OpenID Connect provider for an AccessDesk
     /// session. The token is validated against the provider's published metadata and signing
@@ -231,6 +308,8 @@ public class AuthController : ControllerBase
 public record LoginRequest(string Email, string Password);
 public record RefreshRequest(string RefreshToken);
 public record ExternalLoginRequest(string IdToken);
+public record MfaCodeRequest(string Code);
+public record MfaVerifyRequest(string ChallengeId, string Code);
 public record LoginResponse(
     string AccessToken,
     string RefreshToken,
