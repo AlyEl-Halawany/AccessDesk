@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging;
 using AccessDesk.Application.Common.Outbox.Messages;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
-using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Application.Common.Outbox.Handlers;
 

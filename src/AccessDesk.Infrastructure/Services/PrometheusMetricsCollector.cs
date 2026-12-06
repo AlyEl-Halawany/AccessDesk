@@ -13,6 +13,7 @@ public sealed class PrometheusMetricsCollector : IDisposable
 {
     private readonly MeterListener _listener;
     private readonly ConcurrentDictionary<string, double> _counters = new();
+    private readonly ConcurrentDictionary<string, bool> _gauges = new();
 
     private long _httpTotal;
     private long _httpErrors;
@@ -25,8 +26,14 @@ public sealed class PrometheusMetricsCollector : IDisposable
         {
             InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == AccessDeskMetrics.MeterName)
-                    listener.EnableMeasurementEvents(instrument);
+                if (instrument.Meter.Name != AccessDeskMetrics.MeterName)
+                    return;
+
+                // Gauges report a current value, not a running total, so they overwrite.
+                if (instrument.IsObservable)
+                    _gauges[instrument.Name] = true;
+
+                listener.EnableMeasurementEvents(instrument);
             }
         };
 
@@ -37,7 +44,11 @@ public sealed class PrometheusMetricsCollector : IDisposable
     private void OnMeasurement(Instrument instrument, long measurement, ReadOnlySpan<KeyValuePair<string, object?>> tags, object? state)
     {
         var key = BuildMetricKey(instrument.Name, tags);
-        _counters.AddOrUpdate(key, measurement, (_, existing) => existing + measurement);
+
+        if (_gauges.ContainsKey(instrument.Name))
+            _counters[key] = measurement;
+        else
+            _counters.AddOrUpdate(key, measurement, (_, existing) => existing + measurement);
     }
 
     public void RecordHttpRequest(int statusCode, double elapsedMs)
@@ -53,6 +64,9 @@ public sealed class PrometheusMetricsCollector : IDisposable
 
     public string RenderPrometheusText()
     {
+        // Pull the current gauge values before rendering, since they only publish on demand.
+        _listener.RecordObservableInstruments();
+
         var sb = new StringBuilder();
         sb.AppendLine("# HELP accessdesk_http_requests_total Total HTTP requests handled.");
         sb.AppendLine("# TYPE accessdesk_http_requests_total counter");

@@ -88,7 +88,12 @@ public interface IOutboxStore
 
     Task MarkProcessedAsync(OutboxMessage message, DateTime now, CancellationToken ct = default);
 
-    Task MarkFailedAsync(OutboxMessage message, DateTime now, Domain.Common.OutboxRetryPolicy policy, CancellationToken ct = default);
+    Task MarkFailedAsync(
+        OutboxMessage message,
+        string error,
+        DateTime now,
+        Domain.Common.OutboxRetryPolicy policy,
+        CancellationToken ct = default);
 
     /// <summary>Drops the lease without counting an attempt (graceful shutdown).</summary>
     Task ReleaseAsync(OutboxMessage message, CancellationToken ct = default);

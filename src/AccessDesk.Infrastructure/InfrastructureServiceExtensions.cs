@@ -42,6 +42,7 @@ public static class InfrastructureServiceExtensions
         services.AddScoped<IUnitOfWork>(sp => new EfUnitOfWork(
             sp.GetRequiredService<AccessDeskDbContext>(),
             sp.GetRequiredService<IOutbox>()));
+        services.AddScoped<IOutboxStore>(sp => new EfOutboxStore(sp.GetRequiredService<AccessDeskDbContext>()));
 
         // --- ASP.NET Core Identity ---
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
@@ -68,6 +69,8 @@ public static class InfrastructureServiceExtensions
         services.AddSingleton<IAccessDeskMetrics, AccessDeskMetrics>();
         services.AddSingleton<PrometheusMetricsCollector>();
         services.AddSingleton<ExpiryWorkerState>();
+        services.AddSingleton<OutboxWorkerState>();
+        services.Configure<OutboxProcessingOptions>(configuration.GetSection(OutboxProcessingOptions.SectionName));
 
         services.AddHealthChecks()
             .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
