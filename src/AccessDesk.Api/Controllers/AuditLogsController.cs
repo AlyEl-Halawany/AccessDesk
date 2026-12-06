@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using AccessDesk.Domain.Constants;
+using AccessDesk.Api.Authorization;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Api.Controllers;
@@ -10,14 +11,37 @@ namespace AccessDesk.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/audit-logs")]
-[Authorize(Roles = Roles.SecurityAdmin)]
+[Authorize(Policy = AccessRoutePolicies.ReadAuditLog)]
 public class AuditLogsController : ControllerBase
 {
     private readonly IAuditLogRepository _auditLogs;
+    private readonly IAccessAuthorization _authorization;
 
-    public AuditLogsController(IAuditLogRepository auditLogs)
+    public AuditLogsController(IAuditLogRepository auditLogs, IAccessAuthorization authorization)
     {
         _auditLogs = auditLogs;
+        _authorization = authorization;
+    }
+
+    /// <summary>
+    /// The trail is read record by record, so a narrower rule ("a person may read the records
+    /// about their own access") has somewhere to live later. Today only a security administrator
+    /// may read any record.
+    /// </summary>
+    private IActionResult? RefuseUnlessReadable(IEnumerable<Domain.Entities.AuditLog> records)
+    {
+        var principal = AccessPrincipalFactory.FromClaims(User);
+
+        foreach (var record in records)
+        {
+            var decision = _authorization.Authorize(
+                principal, AccessAction.ReadAuditLog, AuditRecordResource.From(record));
+
+            if (!decision.IsAllowed)
+                return AccessDenialResult.For(decision);
+        }
+
+        return null;
     }
 
     [HttpGet]
@@ -37,6 +61,9 @@ public class AuditLogsController : ControllerBase
 
         var items = await _auditLogs.SearchAsync(action, entityType, entityId, actorId, from, to, page, pageSize, ct);
         var total = await _auditLogs.CountAsync(action, entityType, entityId, actorId, from, to, ct);
+
+        var refusal = RefuseUnlessReadable(items);
+        if (refusal is not null) return refusal;
 
         var dtos = items.Select(l => new AuditLogDto(
             l.Id,

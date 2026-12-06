@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using AccessDesk.Api.Authorization;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -20,23 +22,29 @@ public class ApplicationsController : ControllerBase
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly IAccessAuthorization _authorization;
 
     public ApplicationsController(
         IApplicationRepository applications,
         IAuditLogRepository auditLogs,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
-        UserManager<ApplicationUser> userManager)
+        UserManager<ApplicationUser> userManager,
+        IAccessAuthorization authorization)
     {
         _applications = applications;
         _auditLogs = auditLogs;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
         _userManager = userManager;
+        _authorization = authorization;
     }
 
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    /// <summary>The caller, as the authorization layer reasons about them.</summary>
+    private AccessPrincipal CurrentPrincipal => AccessPrincipalFactory.FromClaims(User);
 
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken ct)
@@ -71,7 +79,7 @@ public class ApplicationsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ManageApplication)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Create([FromBody] CreateApplicationBody body, CancellationToken ct)
     {
@@ -110,12 +118,18 @@ public class ApplicationsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ManageApplication)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> Update(int id, [FromBody] UpdateApplicationBody body, CancellationToken ct)
     {
         var app = await _applications.GetByIdAsync(id, ct);
         if (app is null) return NotFound();
+
+        var decision = _authorization.Authorize(
+            CurrentPrincipal, AccessAction.ManageApplication, ApplicationResource.From(app));
+
+        if (!decision.IsAllowed)
+            return AccessDenialResult.For(decision);
 
         if (string.IsNullOrWhiteSpace(body.Name))
             return BadRequest(new { message = "Application name is required." });
@@ -150,12 +164,18 @@ public class ApplicationsController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ManageApplication)]
     [EnableRateLimiting("api-write")]
     public async Task<IActionResult> SoftDelete(int id, CancellationToken ct)
     {
         var app = await _applications.GetByIdAsync(id, ct);
         if (app is null) return NotFound();
+
+        var decision = _authorization.Authorize(
+            CurrentPrincipal, AccessAction.ManageApplication, ApplicationResource.From(app));
+
+        if (!decision.IsAllowed)
+            return AccessDenialResult.For(decision);
 
         app.SoftDelete(CurrentUserId);
 

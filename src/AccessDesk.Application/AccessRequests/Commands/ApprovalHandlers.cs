@@ -1,5 +1,6 @@
-﻿using MediatR;
+using MediatR;
 using Microsoft.Extensions.Logging;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -9,6 +10,15 @@ using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Application.AccessRequests.Commands;
 
+/// <summary>
+/// Approves one stage of one request.
+///
+/// Whether the caller may act is not decided here: the policy layer answers it for this exact
+/// request, and this handler only carries out the transition the policy allowed. The step is
+/// taken from the policy path that matched, not from the caller's roles, so a principal who is
+/// both the requester's manager and the application owner finishes the owner step once the
+/// request has moved there.
+/// </summary>
 public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, ApproveRequestResult>
 {
     private readonly IAccessRequestRepository _requests;
@@ -16,6 +26,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
     private readonly INotificationRepository _notifications;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
+    private readonly IAccessAuthorization _authorization;
     private readonly ILogger<ApproveRequestHandler> _logger;
 
     public ApproveRequestHandler(
@@ -24,6 +35,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
+        IAccessAuthorization authorization,
         ILogger<ApproveRequestHandler> logger)
     {
         _requests = requests;
@@ -31,6 +43,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         _notifications = notifications;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
+        _authorization = authorization;
         _logger = logger;
     }
 
@@ -40,36 +53,26 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         if (request is null)
             return new ApproveRequestResult(false, "Request not found.");
 
-        if (request.RequesterId == cmd.ApproverId)
-            return new ApproveRequestResult(false, "Self-approval is prohibited.");
+        var decision = _authorization.Authorize(
+            cmd.Approver, AccessAction.ApproveRequest, AccessRequestResource.From(request));
 
-        if (request.Status is not (RequestStatus.PendingManager or RequestStatus.PendingOwner))
-            return new ApproveRequestResult(false, $"This request is not awaiting approval (current status: {request.Status}).");
+        if (!decision.IsAllowed)
+            return new ApproveRequestResult(false, decision.DenialReason, decision.DenialKind);
 
-        // The step belongs to the request, not to the caller's roles. Deriving it from
-        // User.IsInRole meant an approver who is both the requester's manager and the
-        // application owner was always treated as the manager, so an owner approval
-        // could never be completed and the request dead-ended in PendingOwner.
-        bool isManagerStep = request.Status == RequestStatus.PendingManager;
-
-        if (isManagerStep && request.Requester.ManagerId != cmd.ApproverId)
-            return new ApproveRequestResult(false, "You are not the manager of this employee.");
-
-        if (!isManagerStep && request.Application.OwnerId != cmd.ApproverId)
-            return new ApproveRequestResult(false, "You are not the owner of this application.");
-
+        bool isManagerStep = decision.MatchedPath == AccessPolicyCatalog.ManagerStep;
+        int approverId = cmd.Approver.UserId;
         string oldStatus = request.Status.ToString();
 
         try
         {
             if (isManagerStep)
-                request.ApproveByManager(cmd.ApproverId);
+                request.ApproveByManager(approverId);
             else
-                request.ApproveByOwner(cmd.ApproverId);
+                request.ApproveByOwner(approverId);
         }
         catch (DomainException ex)
         {
-            return new ApproveRequestResult(false, ex.Message);
+            return new ApproveRequestResult(false, ex.Message, AccessDenialKind.RuleViolation);
         }
 
         string action = isManagerStep ? AuditActions.RequestApprovedByManager : AuditActions.RequestApprovedByOwner;
@@ -83,7 +86,7 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
                 action,
                 EntityTypes.AccessRequest,
                 request.Id,
-                cmd.ApproverId,
+                approverId,
                 details: string.IsNullOrWhiteSpace(cmd.Note) ? null : $"Note: {cmd.Note.Trim()}",
                 oldValues: oldStatus,
                 newValues: request.Status.ToString(),
@@ -103,12 +106,16 @@ public class ApproveRequestHandler : IRequestHandler<ApproveRequestCommand, Appr
         }, ct);
 
         _logger.LogInformation("Request {RequestId} approved by {ApproverId} (IsManager={IsManager})",
-            cmd.RequestId, cmd.ApproverId, isManagerStep);
+            cmd.RequestId, approverId, isManagerStep);
 
         return new ApproveRequestResult(true, null);
     }
 }
 
+/// <summary>
+/// Rejects a request at the stage it is waiting on. Standing is answered by the policy layer,
+/// exactly as for approval: whoever may approve at a stage may reject at it.
+/// </summary>
 public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, RejectRequestResult>
 {
     private readonly IAccessRequestRepository _requests;
@@ -116,6 +123,7 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
     private readonly INotificationRepository _notifications;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
+    private readonly IAccessAuthorization _authorization;
     private readonly ILogger<RejectRequestHandler> _logger;
 
     public RejectRequestHandler(
@@ -124,6 +132,7 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
+        IAccessAuthorization authorization,
         ILogger<RejectRequestHandler> logger)
     {
         _requests = requests;
@@ -131,6 +140,7 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
         _notifications = notifications;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
+        _authorization = authorization;
         _logger = logger;
     }
 
@@ -140,30 +150,23 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
         if (request is null)
             return new RejectRequestResult(false, "Request not found.");
 
-        if (request.RequesterId == cmd.ApproverId)
-            return new RejectRequestResult(false, "Requesters cannot reject their own requests; cancel instead.");
+        var decision = _authorization.Authorize(
+            cmd.Approver, AccessAction.RejectRequest, AccessRequestResource.From(request));
 
-        if (request.Status is not (RequestStatus.PendingManager or RequestStatus.PendingOwner))
-            return new RejectRequestResult(false, $"This request is not awaiting a decision (current status: {request.Status}).");
+        if (!decision.IsAllowed)
+            return new RejectRequestResult(false, decision.DenialReason, decision.DenialKind);
 
-        // Same rule as approval: the stage being rejected is a property of the request.
-        bool isManagerStep = request.Status == RequestStatus.PendingManager;
-
-        if (isManagerStep && request.Requester.ManagerId != cmd.ApproverId)
-            return new RejectRequestResult(false, "You are not the manager of this employee.");
-
-        if (!isManagerStep && request.Application.OwnerId != cmd.ApproverId)
-            return new RejectRequestResult(false, "You are not the owner of this application.");
-
+        bool isManagerStep = decision.MatchedPath == AccessPolicyCatalog.ManagerStep;
+        int approverId = cmd.Approver.UserId;
         string oldStatus = request.Status.ToString();
 
         try
         {
-            request.Reject(cmd.ApproverId, cmd.Reason, isManagerStep);
+            request.Reject(approverId, cmd.Reason, isManagerStep);
         }
         catch (Exception ex) when (ex is DomainException or ArgumentException)
         {
-            return new RejectRequestResult(false, ex.Message);
+            return new RejectRequestResult(false, ex.Message, AccessDenialKind.RuleViolation);
         }
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
@@ -172,7 +175,7 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
                 AuditActions.RequestRejected,
                 EntityTypes.AccessRequest,
                 request.Id,
-                cmd.ApproverId,
+                approverId,
                 details: $"Reason: {cmd.Reason}",
                 oldValues: oldStatus,
                 newValues: nameof(RequestStatus.Rejected),
@@ -191,17 +194,22 @@ public class RejectRequestHandler : IRequestHandler<RejectRequestCommand, Reject
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
-        _logger.LogInformation("Request {RequestId} rejected by {ApproverId}", cmd.RequestId, cmd.ApproverId);
+        _logger.LogInformation("Request {RequestId} rejected by {ApproverId}", cmd.RequestId, approverId);
         return new RejectRequestResult(true, null);
     }
 }
 
+/// <summary>
+/// Withdraws a request. The policy layer decides whether this principal is the employee the
+/// request belongs to.
+/// </summary>
 public class CancelRequestHandler : IRequestHandler<CancelRequestCommand, CancelRequestResult>
 {
     private readonly IAccessRequestRepository _requests;
     private readonly IAuditLogRepository _auditLogs;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
+    private readonly IAccessAuthorization _authorization;
     private readonly ILogger<CancelRequestHandler> _logger;
 
     public CancelRequestHandler(
@@ -209,12 +217,14 @@ public class CancelRequestHandler : IRequestHandler<CancelRequestCommand, Cancel
         IAuditLogRepository auditLogs,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
+        IAccessAuthorization authorization,
         ILogger<CancelRequestHandler> logger)
     {
         _requests = requests;
         _auditLogs = auditLogs;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
+        _authorization = authorization;
         _logger = logger;
     }
 
@@ -224,12 +234,15 @@ public class CancelRequestHandler : IRequestHandler<CancelRequestCommand, Cancel
         if (request is null)
             return new CancelRequestResult(false, "Request not found.");
 
-        if (request.RequesterId != cmd.RequesterId)
-            return new CancelRequestResult(false, "You can only cancel your own requests.");
+        var decision = _authorization.Authorize(
+            cmd.Requester, AccessAction.CancelRequest, AccessRequestResource.From(request));
+
+        if (!decision.IsAllowed)
+            return new CancelRequestResult(false, decision.DenialReason, decision.DenialKind);
 
         string oldStatus = request.Status.ToString();
         try { request.Cancel(); }
-        catch (DomainException ex) { return new CancelRequestResult(false, ex.Message); }
+        catch (DomainException ex) { return new CancelRequestResult(false, ex.Message, AccessDenialKind.RuleViolation); }
 
         await _unitOfWork.ExecuteInTransactionAsync(async token =>
         {
@@ -237,7 +250,7 @@ public class CancelRequestHandler : IRequestHandler<CancelRequestCommand, Cancel
                 AuditActions.RequestCancelled,
                 EntityTypes.AccessRequest,
                 request.Id,
-                cmd.RequesterId,
+                cmd.Requester.UserId,
                 oldValues: oldStatus,
                 newValues: nameof(RequestStatus.Cancelled),
                 accessRequestId: request.Id,
@@ -246,7 +259,7 @@ public class CancelRequestHandler : IRequestHandler<CancelRequestCommand, Cancel
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
-        _logger.LogInformation("Request {RequestId} cancelled by user {UserId}", request.Id, cmd.RequesterId);
+        _logger.LogInformation("Request {RequestId} cancelled by user {UserId}", request.Id, cmd.Requester.UserId);
         return new CancelRequestResult(true, null);
     }
 }

@@ -1,4 +1,5 @@
 ﻿using MediatR;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
 
@@ -10,10 +11,12 @@ public class AccessRequestQueryHandlers :
     IRequestHandler<GetRequestByIdQuery, AccessRequestDto?>
 {
     private readonly IAccessRequestRepository _requests;
+    private readonly IAccessAuthorization _authorization;
 
-    public AccessRequestQueryHandlers(IAccessRequestRepository requests)
+    public AccessRequestQueryHandlers(IAccessRequestRepository requests, IAccessAuthorization authorization)
     {
         _requests = requests;
+        _authorization = authorization;
     }
 
     public async Task<PagedResult<AccessRequestDto>> Handle(GetMyRequestsQuery q, CancellationToken ct)
@@ -42,13 +45,13 @@ public class AccessRequestQueryHandlers :
         var request = await _requests.GetByIdWithDetailsAsync(q.RequestId, ct);
         if (request is null) return null;
 
-        // Non-admins can only see their own requests or requests they are approving
-        if (!q.IsAdmin && request.RequesterId != q.RequestingUserId
-            && request.Requester?.ManagerId != q.RequestingUserId
-            && request.Application?.OwnerId != q.RequestingUserId)
-            return null;
+        // A caller who may not see this request is answered exactly like a caller asking about a
+        // request that does not exist, so the endpoint cannot be used to confirm that an id is
+        // real.
+        var decision = _authorization.Authorize(
+            q.Viewer, AccessAction.ViewRequest, AccessRequestResource.From(request));
 
-        return ToDto(request);
+        return decision.IsAllowed ? ToDto(request) : null;
     }
 
     private static AccessRequestDto ToDto(Domain.Entities.AccessRequest r) => new(
