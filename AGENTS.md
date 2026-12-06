@@ -18,6 +18,7 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 - Application owns MediatR handlers, validators, `ValidationBehavior`, and event handlers. Infrastructure owns EF Core, repositories, auth, mail, metrics, and `AccessExpiryService`.
 - Use constants (`Roles.*`, `AuditActions.*`, `EntityTypes.*`) instead of magic strings; keep business transitions and self-approval guards on entities.
 - Execute multi-step mutations inside `IUnitOfWork.ExecuteInTransactionAsync` with `CancellationToken` async I/O.
+- Never dispatch a domain event from memory after a commit. Raise it on the aggregate, or call `IOutbox.Enqueue` inside the transaction, and let `OutboxProcessor` deliver it. Side effects that can repeat (email, notifications) record an `IDeliveryReceiptStore` receipt keyed by message id.
 - Keep `AuditLog` append-only and SHA-256 hash-chained; never add mutation/deletion paths. Enforce resource-aware authorization at API and handler boundaries.
 - Never commit real secrets, signing keys, or `appsettings.Development.json`. Demo seed data runs only in `Development`.
 
@@ -31,4 +32,4 @@ The repository contains a .NET 10 Clean Architecture API and a React 19/TypeScri
 ## Working agreement
 - Run `dotnet build AccessDesk.slnx` and `dotnet test AccessDesk.slnx` (plus `npm run typecheck` and `npm run build` for frontend edits) before every commit.
 - Make small, focused commits. Update both `AGENTS.md` and `HANDOFF.md` regularly as you work and at the end of every session.
-- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification.
+- Keep all docs factual to verified code and test results; distinguish EF InMemory checks from real SQL Server verification. `docs/OUTBOX.md` records which outbox claim is proven against real SQL, which against the fake store, and which is unproven.
