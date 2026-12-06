@@ -65,6 +65,21 @@ public class GlobalExceptionMiddleware
             await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status409Conflict,
                 "The record changed while you were working.", "Reload the current state and retry the operation.");
         }
+        catch (DistributedStateUnavailableException ex)
+        {
+            // The request was well formed and the caller did nothing wrong: the shared state
+            // this deployment depends on (revocation, rate limiting, audit sequencing) could
+            // not be reached, which is a temporary outage rather than a server fault. It gets
+            // 503 and a retry hint, not the 500 the catch-all would produce.
+            _logger.LogWarning(ex,
+                "Shared state was unavailable on {Method} {Path}", context.Request.Method, context.Request.Path);
+
+            context.Response.Headers.RetryAfter = "5";
+
+            await WriteProblemAsync(context, correlation.CorrelationId, StatusCodes.Status503ServiceUnavailable,
+                "Shared state is unavailable.",
+                "The request could not be completed because shared state is unreachable. Retry shortly.");
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception on {Method} {Path}", context.Request.Method, context.Request.Path);
