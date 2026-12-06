@@ -1,4 +1,4 @@
-using AccessDesk.Domain.Entities;
+﻿using AccessDesk.Domain.Entities;
 
 namespace AccessDesk.Domain.Interfaces;
 
@@ -7,7 +7,8 @@ public record AuditIntegrityReport(
     int TotalRecords,
     int? BrokenAtAuditLogId,
     long? BrokenAtSequenceNumber,
-    string? Reason);
+    string? Reason,
+    int LegacyFormatRecords = 0);
 
 public interface IAuditLogRepository
 {

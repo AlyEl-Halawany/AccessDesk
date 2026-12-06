@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
@@ -76,6 +76,24 @@ public class DomainAuditAndUserTests
         // Simulate tampering with details after sealing
         first.Details = "tampered";
         first.ComputeHash().Should().NotBe(first.RecordHash);
+    }
+
+    [Fact]
+    public void AuditLog_ComputeHash_KeepsFieldBoundariesDistinct()
+    {
+        // The two records below are the same string under the old pipe-joined format: moving
+        // the boundary between OldValues and NewValues leaves the joined payload identical.
+        // That is what let a '|' inside a free-text value shift field boundaries. The current
+        // format length-prefixes each field, so the two payloads stay distinct.
+        var first = AuditLog.Create(AuditActions.RequestRejected, EntityTypes.AccessRequest, 1, actorId: 2, oldValues: "x|y", newValues: "z");
+        var second = AuditLog.Create(AuditActions.RequestRejected, EntityTypes.AccessRequest, 1, actorId: 2, oldValues: "x", newValues: "y|z");
+        second.Timestamp = first.Timestamp;
+
+        first.SealChain(1, AuditLog.GenesisHash);
+        second.SealChain(1, AuditLog.GenesisHash);
+
+        first.ComputeLegacyHash().Should().Be(second.ComputeLegacyHash());
+        first.ComputeHash().Should().NotBe(second.ComputeHash());
     }
 
     [Fact]
