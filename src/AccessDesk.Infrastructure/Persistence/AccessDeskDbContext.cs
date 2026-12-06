@@ -23,6 +23,8 @@ public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, Applicatio
     public DbSet<AccessReview> AccessReviews => Set<AccessReview>();
     public DbSet<AccessReviewItem> AccessReviewItems => Set<AccessReviewItem>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+    public DbSet<OutboxDeliveryReceipt> OutboxDeliveryReceipts => Set<OutboxDeliveryReceipt>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
