@@ -1,6 +1,6 @@
 # Known Issues and Limitations
 
-1. **Docker Compose does not parse, let alone run.** `docker-compose.yml` has a duplicated `redis` service block spliced into the `api` service's `depends_on`, so the file is not valid YAML and `docker compose up` fails before starting anything. Introduced in `70f32c8` (the shared-state commit). Not fixed: this pass was documentation only. See the defects section below.
+1. **The `api` healthcheck calls a binary the image does not have.** `docker-compose.yml` parses and starts now that the duplicated `redis` block is gone (`f9ccf75`), but the healthcheck runs `curl -sf http://localhost:8080/health/live` and the `mcr.microsoft.com/dotnet/aspnet:10.0` runtime image ships no `curl`, so the container reports unhealthy forever. Nothing gates on it, so it is cosmetic. Introduced in `70f32c8`.
 2. **Redis-backed shared state is proven against a test double, not a server.** `TokenRevocationStore`, the rate limiters and the audit-chain gate now run on `IDistributedStateStore` (Redis in deployment, an in-process store otherwise), and the multi-instance claims are proven with two service containers over one shared store. The Redis implementation itself - Lua scripts, TTLs, failover - is only covered by `RedisMultiInstanceTests`, which is skipped unless `ACCESSDESK_REDIS_CONNECTION` is set. See `docs/MULTI_INSTANCE.md`.
 3. **Audit hash chaining is tamper-evident, not DBA-proof.** `GET /api/audit-logs/verify` detects out-of-band modifications, deletions, or reordering, but a privileged DBA could rewrite the entire chain from `GENESIS`. External WORM/SIEM log shipping is required for strict non-repudiation.
 4. **MailHog is optional locally.** If no SMTP server is listening at `localhost:1025`, `/health/ready` reports `smtp: Degraded` and email dispatch logs a warning without blocking access workflows or review campaigns.
@@ -10,13 +10,13 @@
 8. **No dead-letter replay endpoint.** Dead-lettered outbox messages are visible through `/metrics`, `/health/ready` and the table itself, but replaying one means setting its status back to `Pending` by hand.
 9. **Historical Compose commit.** Early git commit `e04df7a` contained development-only Compose fallback values; current `docker-compose.yml` requires explicit environment variables. No production secrets exist in the repository.
 10. **The Redis implementation is not exercised in CI.** `RedisMultiInstanceTests` skips unless `ACCESSDESK_REDIS_CONNECTION` is set, and no CI job provides a Redis service, so the store's deployment configuration is proven only by the in-process double. Adding a `redis:7-alpine` service to the `backend` job would close this.
-11. **No authorization policy layer.** Authorization is role attributes on controllers plus resource checks inside handlers. A new endpoint is protected only if its author remembers the handler check. Proposed, not implemented: `docs/adr/0011-authorization-policy-layer.md`.
+11. **Authorization rules are code, not configuration.** Every route gate and resource check comes from one policy catalogue (`docs/adr/0011-resource-aware-authorization.md`), so a new endpoint cannot be added without naming its policy. Changing a rule still means a deploy. The rules are proved against EF InMemory and resource snapshots; nothing runs against SQL Server, and no test exercises a role change concurrent with a decision.
 
 ## Defects found while writing the documentation (2026-12-07)
 
-Found by reading the code on `feat/transactional-outbox` (`e352d91`). Not fixed: that pass was
-documentation only, and the code was being changed elsewhere. Each one is recorded in the
-appropriate document as well.
+Found by reading the code on `feat/transactional-outbox` (`e352d91`) during the documentation
+pass, then fixed on `fix/defects` in commits `f9ccf75` through `d48180e`. Each is recorded in the
+appropriate document as well, and the entries below describe what was wrong before the fix.
 
 1. **`docker-compose.yml` is invalid YAML.** The `api` service's `depends_on` contains a second
    `redis` service definition and a stray `condition: service_started` under `mailhog`. A YAML
@@ -30,9 +30,11 @@ appropriate document as well.
    `docs/THREAT_MODEL.md` T1.
 4. **`JmlController.Leaver` does not publish session markers.** It revokes `UserSessions` rows and
    relies on a post-commit `SetMinimumValidTokenVersionAsync(int.MaxValue)` to close the window.
-   If that call fails, existing access tokens stay valid for up to 15 minutes and the endpoint has
-   already committed. `TokenService.EndAllSessionsAsync` does publish the markers; the two paths
-   should not differ. See `docs/FAILURE_MODES.md` entry 8.
+   If that call fails the endpoint has already committed and answers 500. An earlier draft of this
+   entry claimed tokens then stayed valid for 15 minutes; they did not, because the revocation store
+   falls back to the SQL session and user rows when a marker is absent. `TokenService` did publish
+   the markers on one path and not the other, so the leaver cost every other instance a database
+   read per request. See `docs/FAILURE_MODES.md` entry 8.
 5. **`DistributedStateUnavailableException` maps to 500.** `GlobalExceptionMiddleware` has no
    mapping for it, so a store outage answers "An unexpected error occurred" instead of 503 with a
    `Retry-After`. Clients cannot tell "try later" from "broken". See
