@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -20,6 +20,8 @@ public class SubmitAccessRequestHandlerTests
     private readonly Mock<IApplicationRepository> _applications = new();
     private readonly Mock<ISodConflictRepository> _sodConflicts = new();
     private readonly Mock<IAuditLogRepository> _auditLogs = new();
+    private readonly Mock<INotificationRepository> _notifications = new();
+    private readonly Mock<IUserDirectory> _userDirectory = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICorrelationContext> _correlation = new();
     private readonly Mock<IDomainEventDispatcher> _domainEventDispatcher = new();
@@ -27,6 +29,9 @@ public class SubmitAccessRequestHandlerTests
     public SubmitAccessRequestHandlerTests()
     {
         _correlation.Setup(c => c.CorrelationId).Returns("test-corr-id");
+        _userDirectory
+            .Setup(u => u.GetUserIdsInRoleAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<int>());
         _unitOfWork
             .Setup(u => u.ExecuteInTransactionAsync(It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()))
             .Returns<Func<CancellationToken, Task>, CancellationToken>((op, ct) => op(ct));
@@ -37,6 +42,8 @@ public class SubmitAccessRequestHandlerTests
         _applications.Object,
         _sodConflicts.Object,
         _auditLogs.Object,
+        _notifications.Object,
+        _userDirectory.Object,
         _unitOfWork.Object,
         _correlation.Object,
         _domainEventDispatcher.Object,
@@ -109,6 +116,63 @@ public class SubmitAccessRequestHandlerTests
         saved.HasSodConflict.Should().BeTrue();
         saved.DomainEvents.Should().Contain(e => e is RequestSubmittedEvent);
         saved.DomainEvents.Should().Contain(e => e is SodConflictDetectedEvent);
+    }
+
+    [Fact]
+    public async Task Handle_WhenRequestIsSubmitted_NotifiesTheRequestersManager()
+    {
+        _applications.Setup(a => a.GetByIdAsync(1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppEntity { Name = "Payroll", IsActive = true });
+        _sodConflicts.Setup(s => s.FindConflictsForRequestAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<AccessLevel>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SodConflict>());
+
+        AccessRequest? saved = null;
+        _requests.Setup(r => r.AddAsync(It.IsAny<AccessRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<AccessRequest, CancellationToken>((req, _) =>
+            {
+                req.Requester = new ApplicationUser { Id = 1, ManagerId = 20, FirstName = "Charlie", LastName = "Dev" };
+                saved = req;
+            });
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => saved);
+
+        var cmd = new SubmitAccessRequestCommand(1, 1, AccessLevel.Read, "Need read access for the audit task.", 30);
+        var result = await CreateHandler().Handle(cmd, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        _notifications.Verify(n => n.AddAsync(
+            It.Is<Notification>(x => x.RecipientId == 20 && x.Type == NotificationType.RequestSubmitted),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_WhenRequestIsFlaggedForReview_NotifiesSecurityAdmins()
+    {
+        _applications.Setup(a => a.GetByIdAsync(1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppEntity { Name = "Payroll", IsActive = true });
+        _sodConflicts.Setup(s => s.FindConflictsForRequestAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<AccessLevel>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new SodConflict { Description = "SoD warning", IsBlocking = false } });
+        _userDirectory
+            .Setup(u => u.GetUserIdsInRoleAsync(Roles.SecurityAdmin, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { 99 });
+
+        AccessRequest? saved = null;
+        _requests.Setup(r => r.AddAsync(It.IsAny<AccessRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<AccessRequest, CancellationToken>((req, _) =>
+            {
+                req.Requester = new ApplicationUser { Id = 1, ManagerId = 20, FirstName = "Charlie", LastName = "Dev" };
+                saved = req;
+            });
+        _requests.Setup(r => r.GetByIdWithDetailsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => saved);
+
+        var cmd = new SubmitAccessRequestCommand(1, 1, AccessLevel.Admin, "Need admin access to payroll for Q4.", 30);
+        var result = await CreateHandler().Handle(cmd, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        _notifications.Verify(n => n.AddAsync(
+            It.Is<Notification>(x => x.RecipientId == 99 && x.Type == NotificationType.RequestSubmitted),
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
