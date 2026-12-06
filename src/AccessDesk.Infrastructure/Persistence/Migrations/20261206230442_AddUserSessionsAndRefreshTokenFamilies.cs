@@ -66,6 +66,19 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
                         onDelete: ReferentialAction.Cascade);
                 });
 
+            // The session owns the family, so the token's own link to the user is a reference and
+            // not a second delete path. Two cascading paths from AspNetUsers to RefreshTokens (the
+            // direct one and AspNetUsers -> UserSessions -> RefreshTokens) is what SQL Server
+            // refuses: "Introducing FOREIGN KEY constraint 'FK_RefreshTokens_UserSessions_SessionId'
+            // on table 'RefreshTokens' may cause cycles or multiple cascade paths". The direct
+            // cascade is dropped first, before the session path is created, because SQL Server
+            // checks the paths when each constraint is added: with the cascade still in place the
+            // constraint below fails on its own. What is left is one path, a user's sessions go
+            // with the user and each session's tokens go with it.
+            migrationBuilder.DropForeignKey(
+                name: "FK_RefreshTokens_AspNetUsers_UserId",
+                table: "RefreshTokens");
+
             migrationBuilder.CreateIndex(
                 name: "IX_RefreshTokens_SessionId",
                 table: "RefreshTokens",
@@ -83,11 +96,23 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
                 principalTable: "UserSessions",
                 principalColumn: "Id",
                 onDelete: ReferentialAction.Cascade);
+
+            migrationBuilder.AddForeignKey(
+                name: "FK_RefreshTokens_AspNetUsers_UserId",
+                table: "RefreshTokens",
+                column: "UserId",
+                principalTable: "AspNetUsers",
+                principalColumn: "Id",
+                onDelete: ReferentialAction.NoAction);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropForeignKey(
+                name: "FK_RefreshTokens_AspNetUsers_UserId",
+                table: "RefreshTokens");
+
             migrationBuilder.DropForeignKey(
                 name: "FK_RefreshTokens_UserSessions_SessionId",
                 table: "RefreshTokens");
@@ -114,6 +139,14 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
             migrationBuilder.DropColumn(
                 name: "Version",
                 table: "RefreshTokens");
+
+            migrationBuilder.AddForeignKey(
+                name: "FK_RefreshTokens_AspNetUsers_UserId",
+                table: "RefreshTokens",
+                column: "UserId",
+                principalTable: "AspNetUsers",
+                principalColumn: "Id",
+                onDelete: ReferentialAction.Cascade);
         }
     }
 }

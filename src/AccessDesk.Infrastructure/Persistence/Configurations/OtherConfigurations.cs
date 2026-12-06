@@ -107,6 +107,9 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
         builder.Ignore(t => t.IsActive);
         builder.Ignore(t => t.WasRotated);
 
+        // The session owns the token family: a token cannot outlive the session that names it,
+        // so removing the session removes its tokens. This is the only cascading path into
+        // RefreshTokens.
         builder.HasOne<UserSession>()
             .WithMany()
             .HasForeignKey(t => t.SessionId)
@@ -114,10 +117,17 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
 
         builder.HasIndex(t => t.SessionId);
 
+        // UserId is a denormalised copy of the session's user, kept so a token can be found and
+        // revoked per user without joining through the session. It is a reference, not an
+        // ownership edge: the delete path from AspNetUsers to RefreshTokens runs through
+        // UserSessions, and a second cascading path here is exactly what SQL Server refuses when
+        // it creates the schema ("may cause cycles or multiple cascade paths", error 1785).
+        // Restoring Cascade on this relationship makes every fresh database unbuildable;
+        // SqlServerMigrationCascadePathTests fails on the generated DDL before a server sees it.
         builder.HasOne(t => t.User)
             .WithMany()
             .HasForeignKey(t => t.UserId)
-            .OnDelete(DeleteBehavior.Cascade);
+            .OnDelete(DeleteBehavior.NoAction);
 
         builder.HasIndex(t => t.TokenHash).IsUnique();
     }
