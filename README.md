@@ -37,8 +37,8 @@ AccessDesk is an enterprise **Identity Governance and Administration (IGA)** pla
 | **Joiner / Mover / Leaver (JML)** | Joiners provision employee accounts and manager links; Movers reassign managers and auto-launch targeted access reviews; Leavers deactivate users, expire active grants, revoke refresh tokens, and invalidate active JWTs immediately. |
 | **Access Certification Reviews** | `SecurityAdmin` launches time-bound campaigns; managers confirm or revoke team entitlements; revocations immediately expire underlying active access. |
 | **Tamper-Evident Audit Log** | Append-only at API (`GET` only), repository, and `DbContext` levels, sealed with monotonic `SequenceNumber` and SHA-256 hash chaining (`PreviousHash` → `RecordHash`). `GET /api/audit-logs/verify` detects modified, deleted, or reordered records. |
-| **Session & API Security** | 15-minute JWTs with `TokenVersion` immediate revocation cache, SHA-256 hashed refresh rotation with reuse detection, per-IP and per-user rate limits, security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`), and RFC 7807 `ProblemDetails`. |
-| **Observability & Operations** | `X-Correlation-Id` propagation into Serilog logs and `ProblemDetails`, `/health/live` & `/health/ready` checks (DB, expiry worker, SMTP), and Prometheus `/metrics` exposition. |
+| **Session & API Security** | 15-minute JWTs carrying a token version (`tv`) and a session id (`sid`), revocation read from shared state on every request with SQL Server as the backstop, SHA-256 hashed refresh rotation with reuse detection that ends every session of the account, shared rate limits that fail closed for credentials and open for load shedding, security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`), and RFC 7807 `ProblemDetails`. |
+| **Observability & Operations** | `X-Correlation-Id` propagation into Serilog logs and `ProblemDetails`, `/health/live` & `/health/ready` checks (database, shared state, expiry worker, outbox, SMTP), and Prometheus `/metrics` exposition. |
 
 ---
 
@@ -56,6 +56,7 @@ flowchart TB
     APP --> DOM["AccessDesk.Domain<br/>Rich Entities, State Machine, Domain Events, Repository & UoW Contracts"]
     INFRA -->|"EF Core / RowVersion"| SQL[("SQL Server")]
     INFRA -->|"MailKit SMTP"| SMTP["SMTP Relay / MailHog"]
+    INFRA -->|"IDistributedStateStore"| REDIS[("Redis<br/>revocation, rate limits, chain lease")]
     PROM["Prometheus (Optional Profile)"] -->|"/metrics"| API
 ```
 
@@ -66,18 +67,21 @@ sequenceDiagram
     actor Emp as Employee
     participant API as AccessDesk.Api
     participant Handler as MediatR + UnitOfWork
-    participant DB as SQL Server (Audit Chain)
+    participant DB as SQL Server (state, audit chain, outbox)
+    participant Redis as Shared state (chain lease)
     actor Mgr as Manager
     actor Owner as App Owner
 
     Emp->>API: POST /api/requests
     API->>Handler: SubmitAccessRequestCommand
     Handler->>DB: Check SoD rules & persist AccessRequest
-    Handler->>DB: Append hash-chained AuditLog (Sequence #N)
+    Handler->>Redis: Acquire audit chain lease
+    Handler->>DB: Append hash-chained AuditLog (Sequence #N) + outbox row
+    Handler->>Redis: Release lease after commit
     Handler-->>API: 201 Created (PendingManager or FlaggedForReview)
     Mgr->>API: POST /api/requests/{id}/approve
     API->>Handler: ApproveRequestCommand (Manager check + RowVersion)
-    Handler->>DB: Transition to PendingOwner + Audit + Notification
+    Handler->>DB: Transition to PendingOwner + Audit + Notification + outbox row
     Owner->>API: POST /api/requests/{id}/approve
     API->>Handler: ApproveRequestCommand (Owner check + RowVersion)
     Handler->>DB: Transition to Approved + AccessGrantedAt + Audit + Notification
@@ -200,11 +204,13 @@ npm run test:e2e
 
 ## Engineering Documentation
 
-- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT Revocation & Rotation, `0003` Hash-Chained Audit Log, `0004` RowVersion & UnitOfWork, `0005` Domain Events & Workers, `0006` OIDC Abstraction)
-- **Threat Model (STRIDE):** [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md)
-- **Operations Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md) (startup, health checks, adding apps/SoD rules, secret rotation, failure modes)
-- **Testing Strategy:** [`docs/TESTING_STRATEGY.md`](docs/TESTING_STRATEGY.md)
-- **Engineering Reference:** [`docs/ENGINEERING_REFERENCE.md`](docs/ENGINEERING_REFERENCE.md)
+- **Failure Modes:** [`docs/FAILURE_MODES.md`](docs/FAILURE_MODES.md): Redis unreachable by operation, lost Redis data, outbox lag and dead letters, simultaneous approvals, refresh-token replay, a writer dying under the audit lease, and the database going away. Behaviour, detection and recovery for each.
+- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT & refresh rotation, `0003` Hash-chained audit log, `0004` RowVersion & unit of work, `0005` Transactional outbox, `0006` OIDC seam, `0007` Redis for shared state, `0008` Audit lease held to commit, `0009` Revocation read per validation, `0010` Replay revokes the account, `0011` Authorization policy layer (proposed))
+- **Threat Model:** [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): assets, trust boundaries, and the threats this design's own surfaces make possible.
+- **Operations Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md): first sixty seconds of an incident, recovery procedures, dead-letter replay, security events.
+- **Testing:** [`docs/TESTING.md`](docs/TESTING.md): what each tier proves, the two-instance harness and its limits, the gated SQL Server and Redis tests, the mutation check for the audit lease.
+- **Migration:** [`docs/MIGRATION.md`](docs/MIGRATION.md): single node to multi-instance, step by step, with a rollback.
+- **Engineering Reference:** [`docs/ENGINEERING_REFERENCE.md`](docs/ENGINEERING_REFERENCE.md), [`docs/MULTI_INSTANCE.md`](docs/MULTI_INSTANCE.md), [`docs/OUTBOX.md`](docs/OUTBOX.md), [`docs/IDENTITY_AND_SESSIONS.md`](docs/IDENTITY_AND_SESSIONS.md), [`docs/MFA.md`](docs/MFA.md)
 - **Known Issues & History:** [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [`DEVLOG.md`](DEVLOG.md)
 
 ---
@@ -214,15 +220,45 @@ npm run test:e2e
 - [x] Strict Clean Architecture boundaries with domain events and `IUnitOfWork` transactions
 - [x] Short-lived JWTs + SHA-256 hashed refresh rotation with reuse detection + `TokenVersion` immediate revocation
 - [x] Resource-aware authorization checks & domain self-approval guards
-- [x] Granular per-IP and per-user rate limiting, security headers, and RFC 7807 `ProblemDetails`
+- [x] Shared-state rate limiting across instances, with credential policies failing closed and load-shedding policies failing open
+- [x] Security headers and RFC 7807 `ProblemDetails`
+- [x] Sessions with an absolute expiry, refresh-token families, cross-instance revocation, and a second factor (TOTP)
+- [x] Transactional outbox with retry, backoff, dead-lettering and delivery receipts
+- [x] Multi-instance audit sequencing under a lease held to commit
 - [x] SHA-256 hash-chained `AuditLog` with integrity verification endpoint (`/api/audit-logs/verify`)
 - [x] SQL Server `rowversion` optimistic concurrency (`409 Conflict`)
 - [x] Correlation IDs, readiness/liveness health probes, and Prometheus `/metrics`
 - [x] CI running vulnerability scan, unit tests, SQL Server 2022 concurrency tests, frontend typecheck/build, and Playwright E2E
 
-### What Is Still Missing for Real Production
-1. **Distributed cache/lock coordination:** `TokenRevocationStore`, rate limiting, and `AuditChainGate` use process-local memory/locks. Multi-instance horizontal scaling requires Redis (`IDistributedCache`), distributed rate limiting, and database sequence/serializable audit chaining.
-2. **External IdP & MFA:** `IExternalIdentityProvider` provides the OIDC integration seam (`OidcSettings`), but full JWKS token validation and corporate Entra ID/Okta provisioning are not yet wired to a live tenant.
-3. **External WORM audit retention:** Hash chaining makes in-DB tampering detectable, but privileged DBAs could rewrite the chain unless logs are streamed asynchronously to immutable external storage (S3 Object Lock, Azure Immutable Blob, or SIEM).
-4. **Durable outbox & email retries:** Domain events currently dispatch in-process via MediatR after commit; external connectors (SCIM provisioning, HRIS webhooks) would require a transactional outbox table and retry queue.
-5. **Containerized Compose verification on this host:** Docker Desktop was not installed on the local Windows build host, so `docker-compose.yml` has not yet been runtime-verified end-to-end via `docker compose up`.
+## What I would still refuse to ship
+
+Not a roadmap. These are the things I would not put in front of real users, in the order I would
+fix them.
+
+1. **`docker-compose.yml` does not parse.** The `api` service has a duplicated `redis` block
+   spliced into its `depends_on`, so `docker compose up` fails before it starts anything. The
+   deployment story in the README cannot be followed as written.
+2. **The SPA is served without security headers, and the tokens live in `localStorage`.**
+   `frontend/nginx.conf` sets no CSP and no `X-Frame-Options`. One injected script reads the
+   refresh token and owns the account. The API sets headers; the document that holds the tokens
+   does not.
+3. **Redis is an authorization input with no authentication.** In Compose it is published on
+   6379 with no `requirepass`. Write access to it re-enables revoked tokens and blocks every
+   governance write by holding the chain lock.
+4. **Rate limiting collapses behind a proxy.** The partition key is `RemoteIpAddress` and there
+   is no `ForwardedHeaders` middleware, so behind the SPA proxy every user shares one budget and
+   one client can lock out sign-in for the deployment.
+5. **One hung writer blocks all governance writes.** The audit lease is held to commit with no
+   fencing token and no forced break. A live-but-stuck transaction renews it indefinitely.
+6. **Replay containment and the leaver path both depend on a store write that can fail.** A
+   replay with Redis down returns 500 and does not revoke the account; a leaver that fails its
+   post-commit publish leaves access tokens valid for up to 15 minutes.
+7. **There is no external audit sink.** Hash chaining detects tampering; a DBA with write access
+   can still rewrite the chain from `GENESIS`, and nothing off-box contradicts it.
+8. **Recovering a dead letter is an unaudited manual `UPDATE`.** There is no replay endpoint, so
+   the one recovery path a governance product needs most leaves no trace.
+9. **Authorization is per-endpoint.** Role attributes plus handler checks, no policy layer, so a
+   new endpoint is protected only if its author remembers. See ADR 0011.
+10. **The Redis implementation has never run in CI.** `RedisMultiInstanceTests` skips everywhere
+    because no job provides a server, so the deployment configuration of the store is proven by a
+    double that shares its interface and nothing else.
