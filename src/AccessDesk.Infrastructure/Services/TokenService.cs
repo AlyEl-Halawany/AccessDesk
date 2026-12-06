@@ -373,7 +373,10 @@ public class TokenService
             _logger.LogInformation(
                 "Revoked refresh token presented for user {UserId} ({Reason})",
                 stored.UserId, stored.RevokedReason);
-            return RefreshResult.Rejected;
+
+            return stored.RevokedReason == RefreshTokenRevocationReasons.SessionEnded
+                ? RefreshResult.SessionEnded
+                : RefreshResult.Rejected;
         }
 
         var rotatedAt = stored.RevokedAt ?? DateTime.UtcNow;
