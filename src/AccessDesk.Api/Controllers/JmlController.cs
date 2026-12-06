@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Api.Authorization;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
@@ -19,7 +20,7 @@ namespace AccessDesk.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/jml")]
-[Authorize(Roles = Roles.SecurityAdmin)]
+[Authorize(Policy = AccessRoutePolicies.RunJmlOperation)]
 public class JmlController : ControllerBase
 {
     private readonly UserManager<ApplicationUser> _userManager;

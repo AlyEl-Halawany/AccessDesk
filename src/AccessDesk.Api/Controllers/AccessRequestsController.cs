@@ -136,7 +136,7 @@ public class AccessRequestsController : ControllerBase
 
     /// <summary>Lists requests flagged for SecurityAdmin SoD conflict resolution.</summary>
     [HttpGet("flagged")]
-    [Authorize(Roles = Roles.SecurityAdmin)]
+    [Authorize(Policy = AccessRoutePolicies.ResolveSodConflict)]
     public async Task<IActionResult> GetFlaggedRequests([FromServices] AccessDeskDbContext db, CancellationToken ct)
     {
         var flagged = await db.AccessRequests

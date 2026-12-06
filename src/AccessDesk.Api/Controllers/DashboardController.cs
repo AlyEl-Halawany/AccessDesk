@@ -2,6 +2,8 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Api.Authorization;
+using AccessDesk.Application.Authorization;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Enums;
 using AccessDesk.Infrastructure.Persistence;
@@ -23,13 +25,20 @@ public class DashboardController : ControllerBase
     private int CurrentUserId =>
         int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    /// <summary>The caller, as the authorization layer reasons about them.</summary>
+    private AccessPrincipal CurrentPrincipal => AccessPrincipalFactory.FromClaims(User);
+
     [HttpGet]
     public async Task<IActionResult> GetSummary(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        bool isAdmin = User.IsInRole(Roles.SecurityAdmin);
-        bool isManager = User.IsInRole(Roles.Manager);
-        bool isOwner = User.IsInRole(Roles.AppOwner);
+        // These flags choose which buckets the summary includes. The buckets themselves are
+        // scoped by the caller's real reporting line and application ownership in the queries
+        // below, so the counts cannot show work that is not the caller's.
+        var principal = CurrentPrincipal;
+        bool isAdmin = principal.HasRole(Roles.SecurityAdmin);
+        bool isManager = principal.HasRole(Roles.Manager);
+        bool isOwner = principal.HasRole(Roles.AppOwner);
 
         // Pending approvals relevant to current user (or all for SecurityAdmin)
         int pendingApprovals = await _db.AccessRequests
