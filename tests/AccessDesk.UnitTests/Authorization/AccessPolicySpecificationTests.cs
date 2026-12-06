@@ -127,6 +127,8 @@ public class AccessPolicySpecificationTests
         yield return Row("a manager does not run lifecycle events", AccessAction.RunJmlOperation, "manager-20", "global", false, "Only a security administrator");
         yield return Row("a security administrator administers sessions", AccessAction.AdministerSessions, "admin-40", "global", true);
         yield return Row("an application owner does not administer sessions", AccessAction.AdministerSessions, "owner-30", "global", false, "Only a security administrator");
+        yield return Row("a security administrator sees every review campaign", AccessAction.ViewReviewCampaigns, "admin-40", "global", true);
+        yield return Row("a manager does not see every review campaign", AccessAction.ViewReviewCampaigns, "manager-20", "global", false, "Only a security administrator");
         yield return Row("a security administrator starts a review campaign", AccessAction.StartReviewCampaign, "admin-40", "global", true);
         yield return Row("a manager does not start a review campaign", AccessAction.StartReviewCampaign, "manager-20", "global", false, "Only a security administrator");
         yield return Row("a security administrator changes the separation-of-duties rules", AccessAction.ManageSodRules, "admin-40", "global", true);
