@@ -9,6 +9,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.OpenApi.Models;
 using Serilog;
 using AccessDesk.Api.Middleware;
+using AccessDesk.Api.RateLimiting;
 using AccessDesk.Application;
 using AccessDesk.Infrastructure;
 using AccessDesk.Infrastructure.BackgroundServices;
@@ -26,6 +27,7 @@ builder.Host.UseSerilog((context, config) =>
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<DistributedRateLimitPolicy>();
 
 if (!builder.Environment.IsEnvironment("Testing"))
 {
@@ -40,61 +42,35 @@ builder.Services.AddControllers()
     });
 
 var isTesting = builder.Environment.IsEnvironment("Testing");
+
+// Rate limits are enforced against shared state, so the configured budget is the budget for
+// the whole deployment rather than for each instance. Login and refresh fail closed when the
+// store is unreachable; the global and write limits fail open, because they shed load rather
+// than protect a credential.
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
-    options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = isTesting ? 1000 : 5,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        }));
+    options.AddPolicy("login", context => RateLimitPartition.Get(
+        DistributedRateLimitPolicy.CallerPartitionKey(context),
+        key => context.RequestServices.GetRequiredService<DistributedRateLimitPolicy>()
+            .Create("login", key, isTesting ? 1000 : 5, failClosed: true)));
 
-    options.AddPolicy("auth-refresh", context => RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = isTesting ? 1000 : 15,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        }));
+    options.AddPolicy("auth-refresh", context => RateLimitPartition.Get(
+        DistributedRateLimitPolicy.CallerPartitionKey(context),
+        key => context.RequestServices.GetRequiredService<DistributedRateLimitPolicy>()
+            .Create("auth-refresh", key, isTesting ? 1000 : 15, failClosed: true)));
 
-    options.AddPolicy("api-write", context =>
-    {
-        var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var key = !string.IsNullOrEmpty(userId)
-            ? $"user:{userId}"
-            : $"ip:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
-
-        return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = isTesting ? 2000 : 60,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        });
-    });
+    options.AddPolicy("api-write", context => RateLimitPartition.Get(
+        DistributedRateLimitPolicy.CallerPartitionKey(context),
+        key => context.RequestServices.GetRequiredService<DistributedRateLimitPolicy>()
+            .Create("api-write", key, isTesting ? 2000 : 60, failClosed: false)));
 
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-    {
-        var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var key = !string.IsNullOrEmpty(userId)
-            ? $"user:{userId}"
-            : $"ip:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
-
-        return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = isTesting ? 5000 : 180,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        });
-    });
+        RateLimitPartition.Get(
+            DistributedRateLimitPolicy.CallerPartitionKey(context),
+            key => context.RequestServices.GetRequiredService<DistributedRateLimitPolicy>()
+                .Create("global", key, isTesting ? 5000 : 180, failClosed: false)));
 });
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
