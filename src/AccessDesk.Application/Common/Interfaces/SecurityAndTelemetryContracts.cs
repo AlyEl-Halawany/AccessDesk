@@ -1,15 +1,24 @@
 namespace AccessDesk.Application.Common.Interfaces;
 
 /// <summary>
-/// Tracks revoked / rotated access-token versions so stateless JWTs can be
-/// invalidated immediately upon user offboarding or privilege changes without
-/// querying SQL Server on every authenticated request.
+/// Tracks revoked / rotated access-token versions so stateless JWTs can be invalidated
+/// immediately upon user offboarding or privilege changes.
+/// <para>
+/// The authoritative copy lives in shared state, not in this process: a token revoked on one
+/// instance has to be rejected by every other one. SQL Server stays the durable backstop, so a
+/// lost or expired entry costs a query rather than a missed revocation.
+/// </para>
 /// </summary>
 public interface ITokenRevocationStore
 {
     Task<int> GetMinimumValidTokenVersionAsync(int userId, CancellationToken ct = default);
-    void SetMinimumValidTokenVersion(int userId, int tokenVersion);
-    void InvalidateUserCache(int userId);
+
+    /// <summary>
+    /// Raises the minimum accepted token version for a user. Throws
+    /// <see cref="DistributedStateUnavailableException"/> when the shared store cannot be
+    /// reached, so a caller never reports a revocation that did not propagate.
+    /// </summary>
+    Task SetMinimumValidTokenVersionAsync(int userId, int tokenVersion, CancellationToken ct = default);
 }
 
 /// <summary>Provides the correlation ID for the active request or background job.</summary>

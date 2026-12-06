@@ -125,7 +125,21 @@ public static class InfrastructureServiceExtensions
                     }
 
                     var store = context.HttpContext.RequestServices.GetRequiredService<ITokenRevocationStore>();
-                    var minValidVersion = await store.GetMinimumValidTokenVersionAsync(userId, context.HttpContext.RequestAborted);
+                    int minValidVersion;
+                    try
+                    {
+                        minValidVersion = await store.GetMinimumValidTokenVersionAsync(
+                            userId, context.HttpContext.RequestAborted);
+                    }
+                    catch (Exception)
+                    {
+                        // Fail closed: a token whose revocation state cannot be checked is not
+                        // accepted, and the outage shows up as 401s rather than as revoked
+                        // tokens being honoured.
+                        context.Fail("Revocation state is unavailable; the token cannot be validated.");
+                        return;
+                    }
+
                     if (tokenVersion < minValidVersion)
                     {
                         context.Fail("Access token has been revoked.");
