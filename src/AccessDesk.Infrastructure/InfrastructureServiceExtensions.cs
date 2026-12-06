@@ -67,7 +67,9 @@ public static class InfrastructureServiceExtensions
         // --- JWT Authentication ---
         var jwtSection = configuration.GetSection(JwtSettings.SectionName);
         services.Configure<JwtSettings>(jwtSection);
-        var jwtSettings = jwtSection.Get<JwtSettings>()!;
+        var jwtSettings = jwtSection.Get<JwtSettings>()
+            ?? throw new InvalidOperationException("The Jwt configuration section is missing.");
+        ValidateJwtSecret(jwtSettings.Secret);
 
         services.AddAuthentication(options =>
         {
@@ -128,5 +130,26 @@ public static class InfrastructureServiceExtensions
         services.AddScoped<IEmailService, SmtpEmailService>();
 
         return services;
+    }
+
+    /// <summary>
+    /// Refuses to start without a usable HS256 signing key. The default appsettings.json
+    /// ships an empty secret, and an empty or short key only surfaced later as tokens that
+    /// could not be issued or validated, long after the process reported itself healthy.
+    /// </summary>
+    private static void ValidateJwtSecret(string? secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            throw new InvalidOperationException(
+                "Jwt:Secret is not configured. Set it with user-secrets in development or the Jwt__Secret environment variable in deployment.");
+        }
+
+        var keyLength = Encoding.UTF8.GetByteCount(secret);
+        if (keyLength < 32)
+        {
+            throw new InvalidOperationException(
+                $"Jwt:Secret must be at least 32 bytes for HS256 signing, but the configured value is {keyLength} bytes.");
+        }
     }
 }
