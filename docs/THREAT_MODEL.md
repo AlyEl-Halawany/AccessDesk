@@ -218,9 +218,11 @@ instance until they are cleared, and clearing them is manual.
 **T19. Horizontal and vertical escalation.**
 Mitigated by role gates on controllers, resource checks in handlers (a request is visible to its
 requester, their manager, the application owner and SecurityAdmin; only the requester can cancel),
-and negative tests (`SecurityBoundaryIntegrationTests`, `ApiIntegrationTests`). Residual: there is
-no authorization policy layer, so each endpoint is correct on its own merits; a new endpoint is
-unprotected until someone writes its check. See ADR 0011.
+and negative tests (`SecurityBoundaryIntegrationTests`, `ApiIntegrationTests`). Every route gate
+and resource check now comes from one policy catalogue, so a new endpoint cannot be added without
+naming its policy, and the coarse gate cannot drift from the resource rule (ADR 0011). Residual:
+the rules are proved against EF InMemory and resource snapshots, not SQL Server, and no test
+exercises a role change concurrent with a decision.
 
 **T20. Unbounded work on an authenticated endpoint.**
 `GET /api/audit-logs/verify` loads every audit row into memory and walks it. It is
@@ -236,7 +238,19 @@ the log file beyond the filesystem.
 
 ## What I would add before calling this production
 
-1. Security headers on the SPA (CSP without `unsafe-inline`, `X-Frame-Options`, HSTS) and a
+1. A decision on where tokens live. The SPA now serves a CSP, `X-Frame-Options`, HSTS and the
+   rest, but `style-src` still needs `unsafe-inline` for the app's style attributes, and tokens in
+   `localStorage` remain readable by any script that gets a foothold.
+2. A written rule that the trusted-proxy list is configuration. `ForwardedHeaders` is wired with
+   an explicit `ReverseProxy` section, and its fallback trusts loopback plus the private ranges;
+   a deployment that terminates TLS elsewhere has to set it.
+3. Redis authentication, private networking and a written rule that write access to it is
+   privileged access.
+4. `ValidTypes` on the OIDC validation and a verified-email requirement before linking.
+5. An external audit sink (WORM storage or SIEM) with its own integrity story, which is the only
+   thing that answers T14.
+6. SQL Server-backed tests for the authorization rules, so T19 stops resting on an in-memory
+   provider and resource snapshots alone.ers on the SPA (CSP without `unsafe-inline`, `X-Frame-Options`, HSTS) and a
    decision on where tokens live. `localStorage` plus no CSP on the document is the weakest point
    in the browser story.
 2. `ForwardedHeaders` plus a trusted-proxy list, so rate-limit partitions and session IPs are the

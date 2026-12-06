@@ -235,7 +235,39 @@ npm run test:e2e
 Not a roadmap. These are the things I would not put in front of real users, in the order I would
 fix them.
 
-1. **`docker-compose.yml` does not parse.** The `api` service has a duplicated `redis` block
+1. **Docker Compose starts, but its healthcheck lies.** The file parses and `docker compose up`
+   works. The `api` healthcheck still calls `curl`, which the `aspnet:10.0` runtime image does not
+   ship, so the container reports unhealthy forever. Nothing gates on it, so the deployment story
+   stands, but the signal is false.
+2. **The SPA serves security headers, and the tokens still live in `localStorage`.**
+   `frontend/nginx.conf` now sets a CSP, `X-Frame-Options`, `X-Content-Type-Options`,
+   `Referrer-Policy`, `Permissions-Policy` and HSTS. Residual: `style-src` needs `unsafe-inline`
+   for the app's own style attributes, and one injected script can still read the refresh token
+   out of `localStorage`.
+3. **Redis is an authorization input with no authentication.** In Compose it is published on
+   6379 with no `requirepass`. Write access to it re-enables revoked tokens and blocks every
+   governance write by holding the chain lock.
+4. **Rate limiting trusts a proxy list you have to configure.** `ForwardedHeaders` is wired
+   first in the pipeline and nginx forwards `X-Forwarded-For` and `X-Forwarded-Proto`. Trust is
+   explicit: with neither `KnownProxies` nor `KnownNetworks` set, the fallback trusts loopback and
+   the private ranges, which is right for Compose and wrong for a TLS terminator you do not own.
+5. **One hung writer blocks all governance writes.** The audit lease is held to commit with no
+   fencing token and no forced break. A live-but-stuck transaction renews it indefinitely.
+6. **Replay containment and the leaver path no longer depend on a store write that can fail.**
+   Both save first and publish inside a catch, so the revocation commits even when the store
+   refuses the markers. Residual: a total store outage still refuses the commit, because the audit
+   row cannot be sealed without the chain lock, which fails closed by design.
+7. **There is no external audit sink.** Hash chaining detects tampering; a DBA with write access
+   can still rewrite the chain from `GENESIS`, and nothing off-box contradicts it.
+8. **Recovering a dead letter is an unaudited manual `UPDATE`.** There is no replay endpoint, so
+   the one recovery path a governance product needs most leaves no trace.
+9. **Authorization rules are code, not configuration.** Every route gate and resource check comes
+   from one policy catalogue (ADR 0011), so a new endpoint cannot be added without naming its
+   policy. Changing a rule still means a deploy, and the rules are proved against EF InMemory and
+   resource snapshots rather than SQL Server.
+10. **The Redis implementation has never run in CI.** `RedisMultiInstanceTests` skips everywhere
+    because no job provides a server, so the deployment configuration of the store is proven by a
+    double that shares its interface and nothing else.arse.** The `api` service has a duplicated `redis` block
    spliced into its `depends_on`, so `docker compose up` fails before it starts anything. The
    deployment story in the README cannot be followed as written.
 2. **The SPA is served without security headers, and the tokens live in `localStorage`.**
