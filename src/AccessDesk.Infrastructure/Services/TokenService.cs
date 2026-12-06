@@ -233,7 +233,8 @@ public class TokenService
             return true;
         }
 
-        return await EndSessionAsync(sessionId, null, reason, isAdministrator: false, ct);
+        return await EndSessionAsync(
+            sessionId, expectedUserId: null, reason, isAdministrator: false, ct: ct);
     }
 
     /// <summary>
@@ -246,6 +247,8 @@ public class TokenService
         int? expectedUserId,
         string reason,
         bool isAdministrator,
+        int? auditActorId = null,
+        string? auditAction = null,
         CancellationToken ct = default)
     {
         var session = await _db.Set<UserSession>().FirstOrDefaultAsync(s => s.Id == sessionId, ct);
@@ -274,6 +277,20 @@ public class TokenService
 
             foreach (var token in family)
                 token.Revoke(now, RefreshTokenRevocationReasons.SessionEnded);
+
+            // An administrator ending someone else's session is a governance action, so it is
+            // written in the same transaction as the revocation it describes.
+            if (auditAction is not null)
+            {
+                _db.Set<AuditLog>().Add(AuditLog.Create(
+                    auditAction,
+                    EntityTypes.ApplicationUser,
+                    session.UserId,
+                    actorId: auditActorId,
+                    outcome: AuditOutcomes.Success,
+                    correlationId: _correlation.CorrelationId,
+                    details: $"Ended session {session.Id} ({session.DeviceLabel ?? "unrecognised client"}) for user {session.UserId}. Reason: {reason}."));
+            }
 
             await _db.SaveChangesAsync(ct);
         }
