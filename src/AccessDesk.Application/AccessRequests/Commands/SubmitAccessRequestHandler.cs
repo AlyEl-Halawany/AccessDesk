@@ -1,8 +1,9 @@
-using MediatR;
+﻿using MediatR;
 using Microsoft.Extensions.Logging;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
+using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Interfaces;
 
@@ -17,6 +18,8 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
     private readonly IApplicationRepository _applications;
     private readonly ISodConflictRepository _sodConflicts;
     private readonly IAuditLogRepository _auditLogs;
+    private readonly INotificationRepository _notifications;
+    private readonly IUserDirectory _userDirectory;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICorrelationContext _correlation;
     private readonly IDomainEventDispatcher _domainEventDispatcher;
@@ -27,6 +30,8 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         IApplicationRepository applications,
         ISodConflictRepository sodConflicts,
         IAuditLogRepository auditLogs,
+        INotificationRepository notifications,
+        IUserDirectory userDirectory,
         IUnitOfWork unitOfWork,
         ICorrelationContext correlation,
         IDomainEventDispatcher domainEventDispatcher,
@@ -36,6 +41,8 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
         _applications = applications;
         _sodConflicts = sodConflicts;
         _auditLogs = auditLogs;
+        _notifications = notifications;
+        _userDirectory = userDirectory;
         _unitOfWork = unitOfWork;
         _correlation = correlation;
         _domainEventDispatcher = domainEventDispatcher;
@@ -106,11 +113,60 @@ public class SubmitAccessRequestHandler : IRequestHandler<SubmitAccessRequestCom
                 accessRequestId: request.Id,
                 correlationId: _correlation.CorrelationId), token);
 
+            await NotifyApproversAsync(request, app, token);
+
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
 
         _logger.LogInformation("Access request {RequestId} submitted by user {UserId}", request.Id, cmd.RequesterId);
 
         return new SubmitAccessRequestResult(true, request.Id, null, HasSodConflict: conflicts.Any());
+    }
+
+    /// <summary>
+    /// Tells whoever has to act next that the request is waiting. Without this, approvers
+    /// only found work by polling the pending endpoint, and a request could sit untouched
+    /// indefinitely. A request held for SoD review goes to the SecurityAdmins who can
+    /// release or reject it.
+    /// </summary>
+    private async Task NotifyApproversAsync(AccessRequest request, Domain.Entities.Application app, CancellationToken ct)
+    {
+        var saved = await _requests.GetByIdWithDetailsAsync(request.Id, ct);
+        if (saved is null)
+            return;
+
+        var requesterName = saved.Requester?.FullName ?? "An employee";
+        var link = $"/requests/{saved.Id}";
+
+        if (saved.Status == RequestStatus.FlaggedForReview)
+        {
+            var securityAdmins = await _userDirectory.GetUserIdsInRoleAsync(Roles.SecurityAdmin, ct);
+            foreach (var adminId in securityAdmins.Where(id => id != saved.RequesterId))
+            {
+                await _notifications.AddAsync(new Notification
+                {
+                    RecipientId = adminId,
+                    Type = NotificationType.RequestSubmitted,
+                    Message = $"{requesterName} submitted a request for {app.Name} that is held for separation-of-duties review.",
+                    Link = link,
+                    AccessRequestId = saved.Id
+                }, ct);
+            }
+
+            return;
+        }
+
+        var managerId = saved.Requester?.ManagerId;
+        if (managerId is > 0 && managerId != saved.RequesterId)
+        {
+            await _notifications.AddAsync(new Notification
+            {
+                RecipientId = managerId.Value,
+                Type = NotificationType.RequestSubmitted,
+                Message = $"{requesterName} is waiting for your approval on a request for {app.Name} ({saved.RequestedLevel} access).",
+                Link = link,
+                AccessRequestId = saved.Id
+            }, ct);
+        }
     }
 }
