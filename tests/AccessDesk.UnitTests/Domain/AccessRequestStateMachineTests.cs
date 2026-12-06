@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
 
@@ -99,11 +99,25 @@ public class AccessRequestStateMachineTests
     }
 
     [Fact]
-    public void Cancel_WhenApproved_ThrowsInvalidOperationException()
+    public void Cancel_WhenApproved_TransitionsToCancelled()
+    {
+        // An employee can hand back access they no longer need.
+        var request = CreatePendingRequest();
+        request.ApproveByManager(2);
+        request.ApproveByOwner(3);
+
+        request.Cancel();
+
+        request.Status.Should().Be(RequestStatus.Cancelled);
+    }
+
+    [Fact]
+    public void Cancel_WhenExpired_ThrowsInvalidOperationException()
     {
         var request = CreatePendingRequest();
         request.ApproveByManager(2);
         request.ApproveByOwner(3);
+        request.Expire();
 
         var act = () => request.Cancel();
 
