@@ -92,6 +92,7 @@ public sealed class DistributedAuditChainGate : IAuditChainGate
         private readonly TimeSpan _leaseDuration;
         private readonly CancellationTokenSource _cancellation = new();
         private readonly Task _renewal;
+        private int _disposed;
 
         public Lease(IDistributedStateStore store, ILogger logger, string token, TimeSpan leaseDuration)
         {
@@ -131,8 +132,17 @@ public sealed class DistributedAuditChainGate : IAuditChainGate
             }
         }
 
+        /// <summary>
+        /// Releases the lease. Idempotent: a lease released by a caller that then disposes it
+        /// (a <c>finally</c> around an explicit release, an <c>await using</c> after a manual
+        /// release) must not throw, because a throw here would mask whatever the caller was
+        /// already unwinding.
+        /// </summary>
         public async ValueTask DisposeAsync()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
             await _cancellation.CancelAsync();
             try
             {
