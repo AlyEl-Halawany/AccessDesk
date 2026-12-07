@@ -93,7 +93,8 @@ In brief: unit tests cover domain and handler behaviour; `WebApplicationFactory`
 real pipeline over EF InMemory; SQLite in shared-cache mode covers transactions and concurrency;
 SQL Server and Redis tests are gated behind environment variables and skip without a server. The
 CI jobs are in `.github/workflows/ci.yml`; check the latest run before treating any of it as
-proven.
+proven. CI runs only the jobs a change can reach, so a documentation commit shows three skipped
+jobs rather than a green build: a skipped job is not a passing one.
 
 ## Operations and decisions
 
