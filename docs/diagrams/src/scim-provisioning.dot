@@ -1,0 +1,44 @@
+digraph provisioning {
+  graph [rankdir=TB, splines=polyline, nodesep=0.45, ranksep=0.55, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  subgraph cluster_change {
+    label="The change (one SQL transaction)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    event [label="A lifecycle event:\nfinal owner approval, expiry,\nleaver, or a new joiner"];
+    plan  [label="ProvisioningPlanner\none operation and one\nidempotency key, taken from\nthe event, never the attempt"];
+    row   [label="OutboxMessages row\nStatus = Pending", fillcolor="#e8f0e8"];
+    event -> plan -> row;
+  }
+
+  subgraph cluster_worker {
+    label="OutboxProcessor (inside the API process)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    claim   [label="Cycle every 5 s\nclaims up to 20 rows"];
+    handler [label="ProvisioningOutboxHandler\nreceipt keyed\n(message id, handler name)"];
+    claim -> handler;
+  }
+
+  subgraph cluster_target {
+    label="For each ProvisioningTarget of the application\n(one SCIM 2.0 endpoint, one access group)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    find  [label="Find the person by userName\nfound: adopted, not duplicated"];
+    write [label="One SCIM call\ncreate user, active = false or true,\nadd or remove group membership"];
+    read  [label="Read back what the\ntarget now holds"];
+    link  [label="ProvisionedIdentity link\noperation, idempotency key,\ntarget id, observed state", fillcolor="#e8f0e8"];
+    good  [label="AuditLog: ProvisioningApplied", fillcolor="#e8f0e8"];
+    bad   [label="link records the failure\nAuditLog: ProvisioningFailed\nno receipt, so the outbox reschedules\nwith backoff and dead-letters after 5 attempts", fillcolor="#f6e3e3"];
+    find -> write -> read -> link -> good;
+    write -> bad [style=dashed];
+  }
+
+  row     -> claim [style=dashed, label=" polled, not pushed"];
+  handler -> find  [label=" one target at a time,\n each committed on its own"];
+
+  reconcile [label="ProvisioningReconciler\nintended against observed,\nreports findings, never writes", fillcolor="#ffffff"];
+  link -> reconcile [style=dotted, arrowhead=none];
+
+  note [shape=note, fillcolor="#ffffff", fontsize=10, label="A manager-step approval grants nothing, so it plans no change.\nOnly the final owner approval adds the group membership."];
+  note -> plan [style=dotted, arrowhead=none];
+
+  guards [shape=note, fillcolor="#ffffff", fontsize=10, label="Two guards stop a retry doing the work twice: the delivery receipt,\nand the per-target key of the last operation applied. A third does not\ndepend on us: every create looks the person up by userName first, so a\nlost response adopts the person instead of creating a second one."];
+  guards -> find [style=dotted, arrowhead=none];
+}

@@ -1,0 +1,43 @@
+digraph lifecycle {
+  graph [rankdir=TB, splines=polyline, nodesep=0.35, ranksep=0.45, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  subgraph cluster_joiner {
+    label="Joiner: an account is created"; fontsize=10; color="#999999"; style="rounded,dashed";
+    j1 [label="POST /api/jml/joiner\naccount, Employee role, optional\nsecond role, manager assigned"];
+    j2 [label="AuditLog: JmlJoiner"];
+    j3 [label="Outbox: CreateUser in every\ntarget, in the same transaction", fillcolor="#e8f0e8"];
+    j1 -> j2;
+    j1 -> j3 [style=dashed];
+  }
+
+  subgraph cluster_mover {
+    label="Mover: the person changes manager"; fontsize=10; color="#999999"; style="rounded,dashed";
+    m1 [label="POST /api/jml/mover\nManagerId changes"];
+    m2 [label="Every Approved grant the person holds\nbecomes an item on a new review:\n\"Mover Review: name (date)\", due in 7 days"];
+    m3 [label="The new manager is notified\nand decides each item"];
+    m4 [label="AuditLog: JmlMover\nold and new ManagerId"];
+    m1 -> m2 -> m3;
+    m1 -> m4 [style=dashed];
+  }
+
+  subgraph cluster_leaver {
+    label="Leaver: the account is closed"; fontsize=10; color="#999999"; style="rounded,dashed";
+    l1 [label="POST /api/jml/leaver\nan administrator cannot offboard\ntheir own account"];
+    l2 [label="Approved grants expire,\nopen requests cancel"];
+    l3 [label="Every session and refresh token revoked,\naccount deactivated, TokenVersion raised"];
+    l4 [label="AuditLog: JmlLeaver\nwith the counts revoked"];
+    l5 [label="Outbox: DeactivateUser\nin every target", fillcolor="#e8f0e8"];
+    l1 -> l2 -> l3 -> l4;
+    l3 -> l5 [style=dashed];
+  }
+
+  note_j [shape=note, fillcolor="#ffffff", fontsize=10, label="Joiner is the only one of the three that is not\na domain event: the controller enqueues\nProvisioningRequested, because a new account\nraises nothing the outbox already hears."];
+  j3 -> note_j [style=dotted, arrowhead=none];
+
+  note_l [shape=note, fillcolor="#ffffff", fontsize=10, label="The product never hard-deletes a user: a leaver\nis deactivated and revoked, and the record stays.\nThe revocation markers are published after the\ncommit, so a store outage cannot turn a completed\noffboarding into an error an administrator retries."];
+  l3 -> note_l [style=dotted, arrowhead=none];
+
+  { rank=same; note_j; note_l; }
+}

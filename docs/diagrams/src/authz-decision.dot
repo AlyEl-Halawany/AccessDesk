@@ -1,0 +1,50 @@
+digraph authorization {
+  graph [rankdir=TB, splines=polyline, nodesep=0.45, ranksep=0.45, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  principal [label="AccessPrincipal\nthe user id, and the roles held\nwhen the request authenticated"];
+  resource  [label="Resource snapshot\nAccessRequestResource, ApplicationResource,\nReviewItemResource, AuditRecordResource,\nGlobalResource", fillcolor="#e6ecf5"];
+
+  catalog [label="AccessPolicyCatalog\none policy per AccessAction,\nwritten in one file"];
+  policy  [label="AccessPolicy\nnamed paths; a path is an ordered list\nof requirements that must all hold"];
+  rules   [label="IAccessRequirement\ndirect manager, application owner,\nassigned reviewer, not the requester,\nsecurity administrator", fillcolor="#ffffff"];
+
+  authz [label="AccessAuthorization\nfails closed on an anonymous caller,\na resource that was not loaded,\nor an action with no rule"];
+  decision [label="AccessDecision\nallowed and the path that matched,\nor the denial from the path that got furthest", fillcolor="#e6ecf5"];
+
+  allow   [label="Allowed\nthe handler acts on that row", fillcolor="#e8f0e8"];
+  refusal [label="NotPermitted\n403: no standing on this resource", fillcolor="#f6e3e3"];
+  rule    [label="RuleViolation\n400, with the rule's own sentence", fillcolor="#fdf3e0"];
+
+  subgraph cluster_enforced {
+    label="Where it is enforced"; fontsize=10; color="#999999"; style="rounded,dashed";
+    handlers [label="Command handlers authorize the row\nthey loaded, before they transition it"];
+    reads    [label="Read paths authorize before returning:\n\"may not see\" is answered exactly like\n\"does not exist\""];
+    gates    [label="Route gates are generated from\nAccessPolicy.EligibleRoles, so a route\nadmits exactly the roles behind its rule"];
+  }
+
+  principal -> authz;
+  resource  -> authz;
+  catalog   -> policy -> authz;
+  rules     -> policy [style=dotted];
+  authz     -> decision;
+  decision  -> allow;
+  decision  -> refusal;
+  decision  -> rule;
+  allow     -> handlers;
+  refusal   -> reads [style=dotted];
+  handlers  -> gates [style=dotted];
+
+  step [shape=note, fillcolor="#ffffff", fontsize=10, label="The step belongs to the request, not to the caller's roles: a principal who\nis both the requester's manager and the application's owner approves the\nmanager step, and then the owner step once the request has moved there."];
+  step -> policy [style=dotted, arrowhead=none];
+
+  override [shape=note, fillcolor="#ffffff", fontsize=10, label="The override is a path, not a role. It reaches the review-item decision and\nthe separation-of-duties resolution, and it does not reach approval or\nrejection: an administrator cannot approve a request."];
+  override -> policy [style=dotted, arrowhead=none];
+
+  norole [shape=note, fillcolor="#ffffff", fontsize=10, label="Nothing in src/ compares a role claim:\ngrep -rn IsInRole src/ returns nothing."];
+  norole -> handlers [style=dotted, arrowhead=none];
+
+  { rank=same; principal; resource; }
+  { rank=same; allow; refusal; rule; }
+}
