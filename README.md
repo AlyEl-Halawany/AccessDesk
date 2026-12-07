@@ -209,3 +209,14 @@ dotnet test AccessDesk.slnx
 ```
 
 CI runs both, plus the Playwright end-to-end workflow, in `.github/workflows/ci.yml`.
+
+CI only runs what a change can affect. A `changes` job reads the diff before anything starts:
+anything under `src`, `tests`, the solution file or an unrecognised path runs the .NET job;
+anything under `frontend` runs the frontend job; the end-to-end job runs if either did. A change
+under `.github`, `Dockerfile` or `docker-compose.yml` runs all three, because a workflow or
+container change can affect every job. A documentation-only change runs none of them, which is
+the point of it: a README fix should not pay for a SQL Server, a Redis and a Playwright browser
+install.
+
+The filter fails open. A new branch, a force push or a shallow clone leaves no usable base
+commit, and an empty change set is ambiguous, so both of those run every job rather than guess.
