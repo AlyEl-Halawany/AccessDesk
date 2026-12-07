@@ -474,6 +474,12 @@ public class ReviewsController : ControllerBase
                     accessRequestId: item.AccessRequestId), token);
             }
 
+            // The decisions have to be saved before the outstanding count can be trusted: a
+            // query does not see this context's unsaved changes, so counting first would always
+            // find the batch it is holding. Save, count, then save the closure if the last item
+            // has just been decided.
+            await _unitOfWork.SaveChangesAsync(token);
+
             await CompleteIfNothingOutstandingAsync(campaign, token);
             await _unitOfWork.SaveChangesAsync(token);
         }, ct);
