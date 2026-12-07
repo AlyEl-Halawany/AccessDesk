@@ -60,6 +60,8 @@ public class AccessDeskDbContext : IdentityDbContext<ApplicationUser, Applicatio
     public DbSet<UserSession> UserSessions => Set<UserSession>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<OutboxDeliveryReceipt> OutboxDeliveryReceipts => Set<OutboxDeliveryReceipt>();
+    public DbSet<ProvisioningTarget> ProvisioningTargets => Set<ProvisioningTarget>();
+    public DbSet<ProvisionedIdentity> ProvisionedIdentities => Set<ProvisionedIdentity>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
