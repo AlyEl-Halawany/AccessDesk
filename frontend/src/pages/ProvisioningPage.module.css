@@ -1,0 +1,56 @@
+.finding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.finding:last-child {
+  border-bottom: 0;
+}
+
+.findingKind {
+  font-family: var(--font-data);
+  font-size: var(--fs-key);
+  letter-spacing: 0.02em;
+  color: var(--expiring);
+}
+
+.findingUser {
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+
+.findingDetail {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  line-height: var(--lh-snug);
+  max-width: 62ch;
+}
+
+.findingPair {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--s3);
+  font-family: var(--font-data);
+  font-size: var(--fs-key);
+  color: var(--faint);
+}
+
+.formRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+}
+
+.identityRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--s3);
+  align-items: baseline;
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+}

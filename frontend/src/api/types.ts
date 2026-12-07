@@ -112,6 +112,12 @@ export interface ReviewCampaign {
   completedAt: string | null;
   isCompleted: boolean;
   isOverdue: boolean;
+  scope: ReviewScope;
+  scopeApplicationId: number | null;
+  scopeManagerId: number | null;
+  revokeOnNonResponse: boolean;
+  closureReason: string | null;
+  reopenCount: number;
   totalItems: number;
   pendingItems: number;
   confirmedItems: number;
@@ -186,4 +192,156 @@ export interface DirectoryUser {
   isActive: boolean;
   deactivatedAt: string | null;
   roles: string[];
+}
+
+/* ------------------------------------------------------- security queue */
+
+export type RiskBand = 'Low' | 'Moderate' | 'High' | 'Critical';
+export type SodSeverity = 'None' | 'Advisory' | 'Blocking';
+
+/** One weighted input, as the server scored it. The points are what the score is made of. */
+export interface RiskFactor {
+  key: string;
+  label: string;
+  weight: number;
+  input: string;
+  normalized: number;
+  points: number;
+  explanation: string;
+}
+
+export interface SecurityQueueItem {
+  kind: 'StandingGrant' | 'SodFlag';
+  requestId: number;
+  userId: number;
+  employeeName: string;
+  applicationId: number;
+  applicationName: string;
+  level: string;
+  status: string;
+  expiresAt: string | null;
+  daysToExpiry: number | null;
+  daysSinceLastActivity: number;
+  sodSeverity: SodSeverity;
+  score: number;
+  band: RiskBand;
+  factors: RiskFactor[];
+}
+
+export interface SecurityQueue {
+  generatedAt: string;
+  considered: number;
+  matched: number;
+  returned: number;
+  thresholds: { critical: number; high: number; moderate: number; totalWeight: number };
+  items: SecurityQueueItem[];
+}
+
+/* ---------------------------------------------------------- provisioning */
+
+export interface ProvisioningTarget {
+  id: number;
+  name: string;
+  applicationId: number;
+  applicationName: string;
+  baseUrl: string;
+  credentialReference: string | null;
+  groupDisplayName: string;
+  isEnabled: boolean;
+  lastReconciledAt: string | null;
+  lastDriftCount: number | null;
+  linkedIdentities: number;
+}
+
+export interface ProvisionedIdentity {
+  id: number;
+  userId: number;
+  userName: string;
+  fullName: string;
+  externalId: string | null;
+  observedActive: boolean;
+  observedGroups: string[];
+  observedAt: string | null;
+  lastOperation: string | null;
+  lastAppliedAt: string | null;
+  lastOperationKey: string | null;
+  lastError: string | null;
+}
+
+export interface ProvisionedIdentityPage {
+  id: number;
+  name: string;
+  groupDisplayName: string;
+  lastReconciledAt: string | null;
+  lastDriftCount: number | null;
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  items: ProvisionedIdentity[];
+}
+
+export interface DriftFinding {
+  kind: string;
+  userId: number | null;
+  userName: string | null;
+  detail: string;
+  intended: string;
+  actual: string;
+}
+
+export interface ReconciliationReport {
+  targetId: number;
+  targetName: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  checkedUsers: number;
+  unmanagedInTarget: number;
+  driftCount: number;
+  isClean: boolean;
+  findings: DriftFinding[];
+}
+
+/* ---------------------------------------------- review campaign lifecycle */
+
+export type ReviewScope = 'AllActiveGrants' | 'Application' | 'Manager';
+
+export interface CampaignDetail {
+  id: number;
+  name: string;
+  initiatedByName: string;
+  startDate: string;
+  dueDate: string;
+  completedAt: string | null;
+  isCompleted: boolean;
+  isOverdue: boolean;
+  scope: ReviewScope;
+  scopeApplicationId: number | null;
+  scopeManagerId: number | null;
+  revokeOnNonResponse: boolean;
+  closureReason: string | null;
+  reopenCount: number;
+  totalItems: number;
+  pendingItems: number;
+  confirmedItems: number;
+  revokedItems: number;
+  page: number;
+  pageSize: number;
+  items: CampaignItem[];
+}
+
+export interface CampaignItem {
+  id: number;
+  accessRequestId: number;
+  employeeName: string;
+  employeeEmail: string;
+  applicationName: string;
+  requestedLevel: string;
+  accessGrantedAt: string | null;
+  expiresAt: string | null;
+  reviewerId: number;
+  reviewerName: string;
+  decision: 'Confirmed' | 'Revoked' | null;
+  decidedAt: string | null;
+  reviewNote: string | null;
 }
