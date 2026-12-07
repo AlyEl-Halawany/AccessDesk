@@ -223,6 +223,14 @@ new manager as a review.
 
 ![Joiner, mover and leaver](docs/diagrams/jml-lifecycle.png)
 
+*What each of the three events changes. A joiner creates the account and writes the outbox messages
+that provision it in every target, in the same transaction. A mover takes nothing away: every
+approved grant the person holds becomes an item on a new review due in seven days, so the new
+manager decides on each one instead of inheriting it. A leaver expires the grants, cancels what is
+still waiting, revokes every session and refresh token, deactivates the account and raises the token
+version, so the next request from that person is refused on any instance. The product never
+hard-deletes, and the revocation markers are published after the rows commit.*
+
 ![The lifecycle console](docs/screenshots/lifecycle.png)
 
 *The directory the events run from: each person's manager, roles and state, with the two actions a
@@ -236,11 +244,28 @@ expiry date; revoking ends the access immediately and writes the revocation to t
 *A reviewer's queue: the grants assigned to them with the date the campaign closes, the record for
 one of them, and the campaigns still running underneath.*
 
+## Provisioning
+
 Provisioning is the only part that leaves the building. A `ProvisioningTarget` binds one
 application to one SCIM 2.0 endpoint and access group, and every lifecycle change becomes a plan
 applied over the outbox, so a target that is down delays the work instead of losing it.
 
+![The provisioning console](docs/screenshots/provisioning.png)
+
+*The targets and what they actually hold. Each row is one application's SCIM endpoint with the drift
+its last reconciliation found, and the panel is the selected target: its endpoint, its group, and
+every person AccessDesk has linked there with what the target says about them. Evan Support sits in
+that list with no external id and the 503 the target answered, so the message that would have
+provisioned him is still waiting to be retried.*
+
 ![The provisioning path](docs/diagrams/scim-provisioning.png)
+
+*One change from the event to the target. The planner writes an operation and an idempotency key into
+the outbox; the processor claims the row; the handler looks the person up by user name so an account
+that already exists is adopted rather than duplicated, makes one SCIM call, reads back what the
+target now holds, and links the identity. A call that fails leaves the row to be retried with
+backoff, and one that keeps failing is dead-lettered for a security administrator to replay, so an
+outage delays the work instead of losing it.*
 
 ## Production readiness
 
@@ -264,6 +289,14 @@ every approved and flagged request into memory on each call.
 | 100x writes | outbox delivery | batch 20 every 5 s, two round trips per claim |
 | 100x grants | the security queue | five queries and an in-memory score over every approved and flagged request |
 | any load, one hung write | every governance write | the lease is renewed while the holder is stuck, so it never expires |
+
+![The security queue](docs/screenshots/security-queue.png)
+
+*The queue the third row of the table is about. Every approved grant and every flagged request,
+scored from five weighted inputs and sorted by the score, and the panel shows the arithmetic behind
+the item at the top: 30 points for administrative access, 25 for the blocking rule the request
+crosses, 15 because a flagged request has no expiry yet, 10 for 47 days without a sign-in, and
+nothing for staying inside one trust boundary. The five add up to the 80 the row shows.*
 
 Three of the claims above have a picture.
 
