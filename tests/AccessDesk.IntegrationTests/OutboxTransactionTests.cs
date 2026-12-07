@@ -220,6 +220,85 @@ public class OutboxTransactionTests : IAsyncLifetime
         statistics.PendingCount.Should().Be(0);
     }
 
+    [Fact]
+    public async Task A_replayed_dead_letter_is_claimable_again_and_a_second_replay_is_refused()
+    {
+        var (db, unitOfWork, outbox) = CreateUnitOfWork();
+        await using var __ = db;
+
+        await unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            outbox.Enqueue(Invitation());
+            await unitOfWork.SaveChangesAsync(ct);
+        });
+
+        var now = DateTime.UtcNow;
+        await using var context = new OutboxProbeContext(_options);
+        var store = new EfOutboxStore(context);
+
+        var claimed = await store.ClaimBatchAsync("processor-a", 10, now, TimeSpan.FromSeconds(30));
+        await store.MarkFailedAsync(
+            claimed[0], "the handler could not run", now,
+            new AccessDesk.Domain.Common.OutboxRetryPolicy(1, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)));
+
+        var dead = await context.OutboxMessages.AsNoTracking().SingleAsync();
+        dead.IsDeadLettered.Should().BeTrue();
+
+        (await store.ReplayDeadLetterAsync(dead.Id, now.AddMinutes(1))).Should().BeTrue();
+
+        // The reset is only useful if the claim query can take the row again: a replay that
+        // leaves the lease or the attempt budget behind hands the processor nothing.
+        var reclaimed = await store.ClaimBatchAsync("processor-b", 10, now.AddMinutes(1), TimeSpan.FromSeconds(30));
+        reclaimed.Should().ContainSingle();
+        reclaimed[0].Id.Should().Be(dead.Id);
+        reclaimed[0].AttemptCount.Should().Be(0);
+
+        (await store.ReplayDeadLetterAsync(dead.Id, now.AddMinutes(2)))
+            .Should().BeFalse("the message is no longer dead-lettered, so a second replay is refused");
+    }
+
+    [Fact]
+    public async Task A_replay_that_races_another_replay_loses_instead_of_resetting_the_message_twice()
+    {
+        var (db, unitOfWork, outbox) = CreateUnitOfWork();
+        await using var __ = db;
+
+        await unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            outbox.Enqueue(Invitation());
+            await unitOfWork.SaveChangesAsync(ct);
+        });
+
+        var now = DateTime.UtcNow;
+        await using var setup = new OutboxProbeContext(_options);
+        var store = new EfOutboxStore(setup);
+        var claimed = await store.ClaimBatchAsync("processor-a", 10, now, TimeSpan.FromSeconds(30));
+        await store.MarkFailedAsync(
+            claimed[0], "the handler could not run", now,
+            new AccessDesk.Domain.Common.OutboxRetryPolicy(1, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)));
+
+        var id = (await setup.OutboxMessages.AsNoTracking().SingleAsync()).Id;
+
+        // Both operators read the same dead letter before either of them writes, which is the
+        // interleaving two concurrent replays produce. The status is the concurrency token, so
+        // the second write is refused rather than resetting a message already back in flight.
+        await using var secondOperator = new OutboxProbeContext(_options);
+        var asSecondOperatorSawIt = await secondOperator.OutboxMessages.SingleAsync(m => m.Id == id);
+
+        await using var firstOperator = new OutboxProbeContext(_options);
+        (await new EfOutboxStore(firstOperator).ReplayDeadLetterAsync(id, now.AddMinutes(1)))
+            .Should().BeTrue();
+
+        asSecondOperatorSawIt.Replay(now.AddMinutes(1));
+        var secondWrite = async () => await secondOperator.SaveChangesAsync();
+        await secondWrite.Should().ThrowAsync<DbUpdateConcurrencyException>();
+
+        await using var verify = new OutboxProbeContext(_options);
+        var row = await verify.OutboxMessages.AsNoTracking().SingleAsync(m => m.Id == id);
+        row.Status.Should().Be(OutboxMessageStatus.Pending);
+        row.AttemptCount.Should().Be(0);
+    }
+
     private async Task<int> CountProbesAsync(CancellationToken ct = default)
     {
         await using var db = new OutboxProbeContext(_options);

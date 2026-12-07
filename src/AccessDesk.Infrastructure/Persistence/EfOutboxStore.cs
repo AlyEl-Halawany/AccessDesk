@@ -97,6 +97,38 @@ public sealed class EfOutboxStore : IOutboxStore
         await _db.SaveChangesAsync(ct);
     }
 
+    public Task<OutboxMessage?> FindAsync(long messageId, CancellationToken ct = default) =>
+        Messages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId, ct);
+
+    public async Task<IReadOnlyList<OutboxMessage>> GetDeadLetteredAsync(
+        int limit, CancellationToken ct = default)
+    {
+        if (limit <= 0)
+            return [];
+
+        return await Messages
+            .AsNoTracking()
+            .Where(m => m.Status == OutboxMessageStatus.DeadLettered)
+            .OrderByDescending(m => m.DeadLetteredAt)
+            .ThenByDescending(m => m.Id)
+            .Take(limit)
+            .ToListAsync(ct);
+    }
+
+    public async Task<bool> ReplayDeadLetterAsync(long messageId, DateTime now, CancellationToken ct = default)
+    {
+        // The row's status is a concurrency token, so this update only lands while the row is
+        // still dead-lettered. Two operators replaying the same message at once therefore
+        // produce one replay: the loser's UPDATE matches no rows and EF reports the conflict,
+        // which the caller turns into a refusal instead of a second reset.
+        var tracked = await Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        if (tracked is null || !tracked.Replay(now))
+            return false;
+
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task<OutboxStatistics> GetStatisticsAsync(DateTime now, CancellationToken ct = default)
     {
         var pending = await Messages.CountAsync(m => m.Status == OutboxMessageStatus.Pending, ct);

@@ -31,6 +31,8 @@ public static class AccessRoutePolicies
     public const string ManageSodRules = "Access:" + nameof(AccessAction.ManageSodRules);
     public const string RunJmlOperation = "Access:" + nameof(AccessAction.RunJmlOperation);
     public const string AdministerSessions = "Access:" + nameof(AccessAction.AdministerSessions);
+    public const string ViewOutboxDeadLetters = "Access:" + nameof(AccessAction.ViewOutboxDeadLetters);
+    public const string ReplayOutboxDeadLetter = "Access:" + nameof(AccessAction.ReplayOutboxDeadLetter);
 
     /// <summary>The name of the generated route policy for an action.</summary>
     public static string For(AccessAction action) => "Access:" + action;

@@ -90,6 +90,36 @@ internal sealed class FakeOutboxStore : IOutboxStore
         return Task.CompletedTask;
     }
 
+    public Task<OutboxMessage?> FindAsync(long messageId, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_messages.FirstOrDefault(m => m.Id == messageId));
+        }
+    }
+
+    public Task<IReadOnlyList<OutboxMessage>> GetDeadLetteredAsync(int limit, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<OutboxMessage> dead = _messages
+                .Where(m => m.IsDeadLettered)
+                .OrderByDescending(m => m.DeadLetteredAt)
+                .Take(limit)
+                .ToList();
+            return Task.FromResult(dead);
+        }
+    }
+
+    public Task<bool> ReplayDeadLetterAsync(long messageId, DateTime now, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var message = _messages.FirstOrDefault(m => m.Id == messageId);
+            return Task.FromResult(message?.Replay(now) ?? false);
+        }
+    }
+
     public Task<OutboxStatistics> GetStatisticsAsync(DateTime now, CancellationToken ct = default)
     {
         lock (_gate)
