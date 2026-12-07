@@ -106,6 +106,15 @@ indexes, which is enough to test the claims that EF InMemory cannot:
   both rows, the receipt unique index rejects a second receipt for the same handler, a leased
   message is hidden from a second processor until the lease lapses, a dead-lettered message is
   never claimed again.
+- `FailureModes/OutboxLeaseRecoveryTests`: a message claimed by a processor that died is
+  reclaimed after the lease lapses, once, with its attempt count untouched; a processor that was
+  only slow cannot deliver it again after someone else finished it.
+- `FailureModes/OutboxReplayTests`: the documented dead-letter replay delivers the message, and a
+  second replay of the same message matches no rows and repeats no side effect.
+- `FailureModes/DistributedStateOutageTests`: a writer that died holding the audit lease leaves a
+  key that lapses on its own and the chain stays linear; an audit append with the store gone throws
+  `DistributedStateUnavailableException` and leaves no row; readiness is Unhealthy while the store
+  is down and Healthy again once it answers.
 - `MultiInstance/AuditChainMultiInstanceTests`: two containers appending concurrently never share
   a sequence number, the chain stays linear and verifiable, both instances read the same chain,
   and a writer holds the lease until its transaction commits.
@@ -220,8 +229,8 @@ confirm the failure, revert.
 | A real identity provider | needs a tenant, a client registration and a secret | stub only |
 | A real authenticator app | the tests compute the code with the same helper the verifier uses, so clock agreement is assumed | untested interoperability |
 | A crash between send and receipt commit | needs a process kill at an exact point | reasoned about, not tested; the duplicate-email window is accepted |
-| A lease that lapses under a live writer | needs a paused thread inside a transaction | reasoned about, not tested |
-| A processor dying mid-batch | needs a kill between claim and mark | modelled by lease expiry in `OutboxTransactionTests` |
+| A lease that lapses under a live writer | needs a paused thread inside a transaction | modelled with a clock, not a paused thread (`FailureModes/OutboxLeaseRecoveryTests`) |
+| A processor dying mid-batch | needs a kill between claim and mark | modelled by lease expiry (`FailureModes/OutboxLeaseRecoveryTests`) |
 | Rate limiting behind a proxy | needs the proxy; also a known defect (all clients share the proxy's IP) | untested |
 | Tamper detection against a DBA | by definition, the attacker has the database | out of scope, documented as a residual risk |
 

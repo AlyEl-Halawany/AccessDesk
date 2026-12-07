@@ -64,7 +64,7 @@ attempts a reconnect and then a command that cannot be served.
 server and restart. No data is lost: the durable values are in SQL and the store repopulates on
 first use. Nothing needs replaying.
 
-**Note.** If both Redis and SQL are down, operators see a wave of 401s rather than 500s. That
+**Note.** If both Redis and SQL are down, operators see a wave of 401s rather than 503s. That
 is correct behaviour and it looks exactly like a mass logout, so check `/health/ready` before
 believing a user report.
 
@@ -72,25 +72,28 @@ believing a user report.
 
 **What it does now.** `SetMinimumValidTokenVersionAsync` and `MarkSessionRevokedAsync` do not
 catch. They throw, and the exception propagates to `GlobalExceptionMiddleware`, which turns it
-into a 500 with the generic body "An unexpected error occurred." There is no 503 and no
-`Retry-After`, because `DistributedStateUnavailableException` is not mapped to a status.
+into a **503** titled "Shared state is unavailable." `GlobalExceptionMiddleware` maps
+`DistributedStateUnavailableException` to 503 and sets `Retry-After: 5`, because the request was
+well formed and the caller did nothing wrong: shared state being unreachable is a temporary
+condition, not a server fault, and the retry hint is what lets a client back off instead of
+retrying blindly.
 
 The call sites differ in what has already happened when the write fails:
 
 | Call site | State at failure | Result |
 | --- | --- | --- |
-| `AuthController.Login` (`SetMinimumValidTokenVersionAsync` before the session starts) | nothing written | 500, no session. Password sign-in is unavailable while the store is down. |
-| `TokenService.EndSessionAsync` (logout, `DELETE /api/auth/sessions/{id}`) | marker write happens before the row change | 500, nothing changed. The session survives. |
-| `TokenService.EndAllSessionsAsync` (`POST /api/auth/revoke-sessions`) | store writes happen before `SaveChanges` | 500, nothing changed. **No** session is revoked. |
-| `TokenService.RevokeForReuseAsync` (replay detection) | store writes happen before `SaveChanges` | 500, nothing committed. See entry 8. |
-| `JmlController.Leaver` | store write happens **after** the transaction commits | 500 with the deactivation already committed. See entry 8 for the consequence. |
+| `AuthController.Login` (`SetMinimumValidTokenVersionAsync` before the session starts) | nothing written | 503, no session. Password sign-in is unavailable while the store is down. |
+| `TokenService.EndSessionAsync` (logout, `DELETE /api/auth/sessions/{id}`) | marker write happens before the row change | 503, nothing changed. The session survives. |
+| `TokenService.EndAllSessionsAsync` (`POST /api/auth/revoke-sessions`) | store writes happen before `SaveChanges` | 503, nothing changed. **No** session is revoked. |
+| `TokenService.RevokeForReuseAsync` (replay detection) | store writes happen before `SaveChanges` | 503, nothing committed. See entry 8. |
+| `JmlController.Leaver` | store write happens **after** the transaction commits | 503 with the deactivation already committed. See entry 8 for the consequence. |
 | `TokenService.MarkSessionActiveAsync` (session start) | wrapped in a `try`/`catch` | warning logged, session works, validation falls back to SQL. The one write that is allowed to fail. |
 
-**How you detect it.** 500s on the auth and JML endpoints, with the underlying
-`DistributedStateUnavailableException` in the log under `Unhandled exception on {Method} {Path}`.
-`/health/ready` is Unhealthy at the same time.
+**How you detect it.** 503s on the auth and JML endpoints, with the underlying
+`DistributedStateUnavailableException` logged as a warning under `Shared state was unavailable
+on {Method} {Path}`. `/health/ready` is Unhealthy at the same time.
 
-**How you recover.** Restore Redis and repeat the operation. For a `Leaver` that returned 500
+**How you recover.** Restore Redis and repeat the operation. For a `Leaver` that returned 503
 after committing, do not repeat it: the account is already deactivated and a retry answers
 `User is already deactivated`. Instead, re-run the revocation publish by calling
 `POST /api/auth/users/{userId}/sessions` cleanup or `POST /api/auth/revoke-sessions` as that
@@ -138,7 +141,7 @@ else*, not when the store is unreachable.
 Every write that appends an audit row therefore fails: request submission, approval, rejection,
 cancellation, SoD resolution, application and SoD-rule changes, review decisions, JML, session
 administration, MFA success and failure records, and the leaver. Reads keep working. The API
-returns 500 for the write, and the transaction rolls back, so no state change happens without
+returns 503 for the write, and the transaction rolls back, so no state change happens without
 its audit row. That is the trade: governance writes stop rather than commit unsequenced.
 
 Two knock-on effects worth knowing:
@@ -149,7 +152,7 @@ Two knock-on effects worth knowing:
 - `TokenService.RevokeForReuseAsync` and `EndAllSessionsAsync` publish to the store before they
   save, so a store outage also blocks the security response itself (entry 8).
 
-**How you detect it.** 500s on every write endpoint, `accessdesk_http_requests_errors_total`
+**How you detect it.** 503s on every write endpoint, `accessdesk_http_requests_total{status="503"}`
 climbing, and log lines containing `Could not connect to the shared state store (Redis)` or
 `Shared state command failed for key 'accessdesk:audit:chain-lock'`. `/health/ready` Unhealthy.
 Reads (`GET`) keep returning 200, which is the signature that separates this from a database
@@ -161,13 +164,13 @@ last committed row; sequence numbers are not consumed by a failed append.
 ### 1e. MFA challenges
 
 **What it does now.** `MfaChallengeStore.IssueAsync` and `RedeemAsync` do not catch. A
-password-correct sign-in for an MFA-enabled account returns 500 at challenge issue; a
-`POST /api/auth/mfa/verify` returns 500 at redemption. MFA-enabled users cannot sign in at all
+password-correct sign-in for an MFA-enabled account returns 503 at challenge issue; a
+`POST /api/auth/mfa/verify` returns 503 at redemption. MFA-enabled users cannot sign in at all
 while the store is down. Non-MFA users are unaffected by this path, but see 1b: password login
 still needs the store.
 
-**How you detect it.** 500s on `/api/auth/login` for a subset of users only, plus the same
-`Unhandled exception` log line.
+**How you detect it.** 503s on `/api/auth/login` for a subset of users only, plus the same
+`Shared state was unavailable on {Method} {Path}` warning.
 
 **How you recover.** Restore Redis. In-flight challenges are lost (5-minute TTL anyway); users
 sign in again.
@@ -190,7 +193,7 @@ from rotation, which for this failure is the correct outcome: the instance canno
 | `auth:token-version:*` | Next validation misses, reads SQL, gets the right answer, repopulates. One query per affected user, once. A revoked token stays revoked because SQL holds `TokenVersion` and `DeactivatedAt`. |
 | `auth:session:*` | Next validation misses, reads the `UserSessions` row. A revoked session stays revoked. |
 | `ratelimit:*` | Every window restarts. An attacker gets a fresh budget for the remainder of the current minute. No permanent effect. |
-| `audit:chain-lock` | If it was not held, the next writer takes it normally. If it *was* held and the key vanishes mid-transaction, a second writer can enter the read-head/seal/commit sequence; the unique index on `AuditLogs.SequenceNumber` rejects one of the two commits and that writer's governance write fails with a 500. The chain does not fork. |
+| `audit:chain-lock` | If it was not held, the next writer takes it normally. If it *was* held and the key vanishes mid-transaction, a second writer can enter the read-head/seal/commit sequence; the unique index on `AuditLogs.SequenceNumber` rejects one of the two commits and that writer's governance write fails with a 503. The chain does not fork. |
 | `mfa:challenge:*` | Challenges in flight are lost. Users restart sign-in. |
 
 **How you detect it.** No direct signal. Watch for a burst of single SQL queries per request
@@ -212,10 +215,21 @@ of truth. If Redis was configured with persistence (the Compose service runs
 ## 3. Outbox processor lagging
 
 **What it does now.** Delivery continues, just late. Lag is the age of the oldest row still
-`Pending`, computed from `OutboxMessages.CreatedAt` in each cycle. Above
-`Outbox:LagThreshold` (default 5 minutes) `/health/ready` reports the `outbox` check as
-**Degraded**, not Unhealthy, so the instance keeps serving traffic: the governance write
-succeeded, only the side effect is late.
+`Pending`, computed from `OutboxMessages.CreatedAt` in each cycle, and it is read against two
+thresholds:
+
+| Lag | `outbox` check on `/health/ready` | Why |
+| --- | --- | --- |
+| above `Outbox:LagThreshold` (default 5 minutes) | **Degraded** | The governance write succeeded; only the side effect is late. |
+| above `Outbox:LagCriticalThreshold` (default 30 minutes) | **Unhealthy** | Delivery has stopped rather than slowed, and the instance should stop advertising itself as ready. |
+
+The split is deliberate, and it is the answer to "should readiness fail when the outbox lags".
+Readiness that fails at five minutes takes a healthy instance out of rotation for a transient
+backlog, and because the processor runs inside this process, removing the instance does not make
+delivery any faster: it turns a slow outbox into an outage. Thirty minutes is long enough that
+the backlog is no longer transient and short enough that a stopped processor is caught inside one
+on-call shift. Liveness never looks at lag at all: a restart would not fix a downstream SMTP
+server, and a late side effect is not a dead process.
 
 Causes in practice, in order of likelihood: a slow handler holding the batch, a saturated
 database, a growing batch backlog because `BatchSize` (20) is small and claiming costs two round
@@ -229,7 +243,7 @@ curl -s localhost:5201/health/ready | jq '.checks[] | select(.name=="outbox") | 
 
 `data.lagSeconds`, `data.pending`, `data.due`, `data.oldestPendingAt`, `data.lastSuccessAt`,
 `data.lastError`. Metrics: `accessdesk_outbox_lag_seconds` (gauge) and
-`accessdesk_outbox_processed` (counter). Authoritative check, because the health payload is only
+`accessdesk_outbox_processed_total` (counter). Authoritative check, because the health payload is only
 as fresh as the last cycle:
 
 ```sql
@@ -252,23 +266,30 @@ processor self-heals when the lease lapses (2 minutes). Raising `Outbox:BatchSiz
 
 ## 4. Outbox processor stopped
 
-**What it does now.** Nothing is delivered, and almost every in-product signal still looks
-healthy. This is the worst-covered failure in the system and it deserves to be stated plainly.
+**What it does now.** Nothing is delivered. Readiness is the in-product signal that catches it,
+and it catches it because the check stopped trusting the last completed cycle.
 
 - `OutboxProcessor` is registered as a hosted service in the API process
   (`Program.cs`, skipped only in the `Testing` environment). If the API is up, a processor is
-  running. If the API is down, there is no processor, but then nothing is serving traffic either.
+  expected to be running, and `OutboxWorkerState.ExpectProcessor()` records that expectation. If
+  the API is down there is no processor, but then nothing is serving traffic either.
 - The loop catches every exception from a cycle and continues (`Outbox cycle failed`), so the
   loop only exits on shutdown. A permanently failing cycle keeps the loop alive and keeps
-  retrying at `PollInterval`.
-- `OutboxHealthCheck` reads `OutboxWorkerState.Statistics`, which is **only updated when a cycle
-  completes**. A processor that has stopped leaves the last snapshot in place, so the check
-  keeps reporting the last cycle's lag. If that cycle was clean, readiness stays green.
-- `_state.LastSuccessAt` being `null` with `LastError` set is the only in-memory signal of "never
-  worked", and it is checked last, after the dead-letter and lag branches.
+  retrying at `PollInterval`; that is entry 3 (lag), not this one.
+- `OutboxHealthCheck` reports **Unhealthy** when a processor is expected and no cycle has
+  *started* for longer than `Outbox:ProcessorStaleAfter` (default 2 minutes), measured from
+  `LastRunStartedAt` and, before the first cycle, from the worker state's creation time so a
+  probe landing during startup does not call a starting worker a dead one.
+  `data.processorExpected`, `data.lastCycleStartedAt` and `data.lastSuccessAt` in the payload show
+  which branch decided.
+- Before that check existed the state was only updated when a cycle *completed*, so a dead
+  processor left the last good snapshot in place and readiness stayed green indefinitely. The
+  snapshot is still what the lag and dead-letter branches read; only the liveness question is
+  answered from the cycle start time.
+- Liveness stays green: a stopped in-process worker is not fixed by restarting the process, and
+  the instance still serves reads. Readiness is what takes it out of rotation.
 
-So: a deployment whose processor is silently gone looks healthy until someone looks at the
-table. Detect it from SQL, not from `/health/ready`:
+Detect it from `/health/ready`; the SQL below is how you confirm it from the data side:
 
 ```sql
 -- Is anything moving? Run twice, 60 s apart.
@@ -290,9 +311,10 @@ rows leased by the dead process are picked up once their lease lapses (2 minutes
 lost; at most one batch is redelivered, and the delivery receipts make redelivery idempotent
 except for email (see `docs/OUTBOX.md`).
 
-**What is missing.** There is no separate worker process, no leader election and no
-"processor heartbeat" metric. If a future deployment moves delivery out of the API, this entry
-needs a liveness signal of its own.
+**What is missing.** There is no separate worker process and no leader election, so the readiness
+check is the heartbeat. If a future deployment moves delivery out of the API, the check has to
+follow the processor: `ExpectProcessor()` is per-host, and a host that does not run a processor
+reports `processorExpected: false` rather than a false alarm.
 
 ---
 
@@ -300,7 +322,7 @@ needs a liveness signal of its own.
 
 **What it does now.** After `Outbox:RetryPolicy:MaxAttempts` (5 by default) failures the row
 becomes `DeadLettered`. It is never claimed again, it stays in the table with `LastError`,
-`AttemptCount` and `DeadLetteredAt`, it increments `accessdesk_outbox_dead_lettered`, and
+`AttemptCount` and `DeadLetteredAt`, it increments `accessdesk_outbox_dead_lettered_total`, and
 `/health/ready` reports the `outbox` check as Degraded for as long as it exists. Degraded, not
 Unhealthy: the instance keeps serving, because one undeliverable side effect is not a reason to
 take the API out of rotation.
@@ -463,9 +485,9 @@ and `UserSessions` gives the device labels and IPs involved (`LastIpAddress`, `D
 
 **Where it degrades badly.** `RevokeForReuseAsync` publishes to the store *before* it saves, and
 does not catch. With Redis unreachable the store write throws, nothing is committed, and the
-caller gets a 500 instead of a 401. Security still holds, because the presented token was
+caller gets a 503 instead of a 401. Security still holds, because the presented token was
 already revoked by the rotation and no new tokens are issued, but the account-wide revocation
-does not happen and the operator sees a 500 where the design promised a lockdown. The fix
+does not happen and the operator sees a 503 where the design promised a lockdown. The fix
 belongs in code: publish after commit with the rows as the backstop, or catch the store failure
 and still commit the revocation.
 
@@ -491,19 +513,19 @@ The lease is `SET audit:chain-lock <token> PX 30000 NX`, renewed every 10 s
 - **The process is alive but blocked** (a hung `SaveChanges`, a lock wait on SQL). The renewal
   task keeps the lease alive indefinitely. Every other governance write in the deployment spins
   in `AcquireAsync` for `AuditChainAcquireTimeoutSeconds` (10 s) and then fails with
-  `DistributedStateUnavailableException`, which surfaces as a 500. This is the bad case: one
+  `DistributedStateUnavailableException`, which surfaces as a 503. This is the bad case: one
   stuck request blocks every audit-bearing write in the deployment for as long as it is stuck.
 - **The renewal fails once.** The task logs `Failed to renew the audit chain lock lease` and
   returns without retrying. If the lease then lapses under the live writer, a second writer can
   enter the same sequence; the unique index on `AuditLogs.SequenceNumber` rejects one commit and
-  that write fails with a 500 rather than forking the chain.
+  that write fails with a 503 rather than forking the chain.
 
 A writer that notices it lost the lease logs
 `The audit chain lock lease was lost while held; another instance may now be writing the chain`
 and carries on, because it cannot undo work already sent to the database. The database is what
 protects the chain at that point, not the lease.
 
-**How you detect it.** Writes failing with 500 while reads succeed, and log lines containing
+**How you detect it.** Writes failing with 503 while reads succeed, and log lines containing
 `Could not acquire the audit chain lock within 10s. The append is refused so the chain cannot
 fork.` Correlate the first occurrence with a slow request in the same window: the lease holder
 is the request that has been open longest. `GET /api/audit-logs/verify` will still return
@@ -553,10 +575,12 @@ Short list, in order of how much I would worry about it in production:
 1. **A hung writer holds the audit chain lock for every other writer.** Availability of
    governance writes is coupled to the slowest in-flight write. No fencing token, no forced
    lease break.
-2. **A stopped outbox processor is nearly invisible.** Readiness reports the last completed
-   cycle, so the green light can be stale indefinitely.
-3. **Revocation writes fail closed with a 500, not a 503.** Clients cannot tell "try later" from
-   "something is broken", and `DistributedStateUnavailableException` is not mapped to a status.
+2. **A stopped outbox processor is caught, but only by readiness.** No metric carries the
+   heartbeat, so an alerting stack that watches `/metrics` and not `/health/ready` still misses
+   it. There is no leader election and no separate worker to check.
+3. **Revocation writes fail closed with a 503 and nothing retries them.** The retry hint is
+   honest, but the work itself is not queued: a leaver whose version bump failed after commit
+   needs an operator, not a retry loop.
 4. **The leaver path publishes the session markers late and incompletely.** The version bump
    after commit is the only thing closing the window, and it is the one call that can fail after
    the work is committed.
