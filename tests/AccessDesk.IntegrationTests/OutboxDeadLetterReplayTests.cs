@@ -147,6 +147,13 @@ public class OutboxDeadLetterReplayTests : IClassFixture<AccessDeskWebApplicatio
         var second = await admin.PostAsync($"/api/outbox/dead-letters/{id}/replay", null);
         second.StatusCode.Should().Be(HttpStatusCode.Conflict);
 
+        // The refusal is a ProblemDetails body that names the message the caller lost.
+        var problem = await second.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("status").GetInt32().Should().Be(409);
+        problem.GetProperty("messageId").GetInt64().Should().Be(id);
+        problem.GetProperty("detail").GetString().Should().Contain(id.ToString());
+        problem.GetProperty("outboxStatus").GetString().Should().Be("Pending");
+
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
         var auditRows = await db.AuditLogs.CountAsync(
@@ -170,6 +177,9 @@ public class OutboxDeadLetterReplayTests : IClassFixture<AccessDeskWebApplicatio
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await ReadAsync(pending.Id)).Status.Should().Be(OutboxMessageStatus.Pending);
+
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("messageId").GetInt64().Should().Be(pending.Id);
     }
 
     [Fact]
