@@ -1,0 +1,82 @@
+.factors {
+  display: flex;
+  flex-direction: column;
+}
+
+/* One weighted input: label and its reading on the left, the points it contributed on the right,
+   the explanation underneath. No box, no fill: a hairline per factor, like every other row. */
+.factor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--s3);
+  align-items: baseline;
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.factor:last-child {
+  border-bottom: 0;
+}
+
+.factorLabel {
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+
+.factorInput {
+  font-family: var(--font-data);
+  font-size: var(--fs-key);
+  color: var(--faint);
+}
+
+.factorPoints {
+  font-family: var(--font-data);
+  font-size: var(--fs-row);
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.factorWeight {
+  font-family: var(--font-data);
+  font-size: var(--fs-key);
+  color: var(--faint);
+  text-align: right;
+}
+
+.factorNote {
+  grid-column: 1 / -1;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  line-height: var(--lh-snug);
+  margin: 0;
+  max-width: 62ch;
+}
+
+.factorTotal {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule-strong);
+}
+
+.factorTotalValue {
+  font-family: var(--font-data);
+  font-size: var(--fs-title);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.filters {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.filterOn {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
