@@ -2,7 +2,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using AccessDesk.Api.Authorization;
 using AccessDesk.Application.Authorization;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Domain.Interfaces;
+using AccessDesk.Infrastructure.Observability;
 
 namespace AccessDesk.Api.Controllers;
 
@@ -16,11 +18,19 @@ public class AuditLogsController : ControllerBase
 {
     private readonly IAuditLogRepository _auditLogs;
     private readonly IAccessAuthorization _authorization;
+    private readonly IAccessDeskMetrics _metrics;
+    private readonly AuditChainState _chainState;
 
-    public AuditLogsController(IAuditLogRepository auditLogs, IAccessAuthorization authorization)
+    public AuditLogsController(
+        IAuditLogRepository auditLogs,
+        IAccessAuthorization authorization,
+        IAccessDeskMetrics metrics,
+        AuditChainState chainState)
     {
         _auditLogs = auditLogs;
         _authorization = authorization;
+        _metrics = metrics;
+        _chainState = chainState;
     }
 
     /// <summary>
@@ -99,6 +109,12 @@ public class AuditLogsController : ControllerBase
     public async Task<IActionResult> VerifyIntegrity(CancellationToken ct)
     {
         var report = await _auditLogs.VerifyIntegrityAsync(ct);
+
+        // A verification is evidence about the evidence: it has to be counted and remembered,
+        // or the only record that the chain was checked is a response body nobody kept.
+        _metrics.RecordAuditChainVerification(report.IsValid);
+        _chainState.RecordVerification(report.IsValid, report.BrokenAtSequenceNumber, report.Reason);
+
         return Ok(report);
     }
 }

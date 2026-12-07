@@ -23,6 +23,7 @@ public class AuthController : ControllerBase
     private readonly ExternalIdentityService _externalIdentity;
     private readonly MfaService _mfa;
     private readonly OidcSettings _oidcSettings;
+    private readonly IAccessDeskMetrics _metrics;
     private readonly ILogger<AuthController> _logger;
 
     public AuthController(
@@ -34,6 +35,7 @@ public class AuthController : ControllerBase
         ExternalIdentityService externalIdentity,
         MfaService mfa,
         IOptions<OidcSettings> oidcSettings,
+        IAccessDeskMetrics metrics,
         ILogger<AuthController> logger)
     {
         _userManager = userManager;
@@ -44,6 +46,7 @@ public class AuthController : ControllerBase
         _externalIdentity = externalIdentity;
         _mfa = mfa;
         _oidcSettings = oidcSettings.Value;
+        _metrics = metrics;
         _logger = logger;
     }
 
@@ -62,14 +65,21 @@ public class AuthController : ControllerBase
 
         var user = await _userManager.FindByEmailAsync(request.Email);
         if (user is null || !user.IsActive)
+        {
+            _metrics.RecordAuthFailure("invalid_credentials");
             return Unauthorized(new { message = "Invalid credentials." });
+        }
 
         var result = await _signInManager.CheckPasswordSignInAsync(user, request.Password, lockoutOnFailure: true);
         if (!result.Succeeded)
         {
             if (result.IsLockedOut)
+            {
+                _metrics.RecordAuthFailure("locked_out");
                 return Unauthorized(new { message = "Account locked. Try again later." });
+            }
 
+            _metrics.RecordAuthFailure("invalid_credentials");
             return Unauthorized(new { message = "Invalid credentials." });
         }
 
@@ -127,6 +137,7 @@ public class AuthController : ControllerBase
                 });
 
             case RefreshStatus.ReuseDetected:
+                _metrics.RecordAuthFailure("refresh_token_reuse");
                 // The presented token had already been rotated, so two parties held it. Every
                 // session of the account was ended by the time this is returned.
                 return Unauthorized(new
@@ -135,9 +146,11 @@ public class AuthController : ControllerBase
                 });
 
             case RefreshStatus.SessionEnded:
+                _metrics.RecordAuthFailure("refresh_session_ended");
                 return Unauthorized(new { message = "This session has ended. Sign in again." });
 
             default:
+                _metrics.RecordAuthFailure("refresh_token_rejected");
                 return Unauthorized(new { message = "Invalid or expired refresh token." });
         }
     }
@@ -237,7 +250,10 @@ public class AuthController : ControllerBase
             request.ChallengeId, request.Code, SessionContextFromRequest(), ct);
 
         if (result.Status != MfaSignInStatus.Succeeded)
+        {
+            _metrics.RecordAuthFailure("second_factor_failed");
             return Unauthorized(new { message = result.Reason });
+        }
 
         var tokens = result.Tokens!;
         return Ok(new LoginResponse(

@@ -13,12 +13,17 @@ public sealed class DistributedRateLimitPolicy
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
 
     private readonly IDistributedStateStore _store;
+    private readonly IAccessDeskMetrics _metrics;
 
-    public DistributedRateLimitPolicy(IDistributedStateStore store) => _store = store;
+    public DistributedRateLimitPolicy(IDistributedStateStore store, IAccessDeskMetrics metrics)
+    {
+        _store = store;
+        _metrics = metrics;
+    }
 
     public RateLimiter Create(string policy, string partitionKey, int permitLimit, bool failClosed)
         => new DistributedFixedWindowRateLimiter(
-            _store, $"ratelimit:{policy}:{partitionKey}", permitLimit, Window, failClosed);
+            _store, $"ratelimit:{policy}:{partitionKey}", permitLimit, Window, failClosed, _metrics, policy);
 
     /// <summary>Client IP for anonymous traffic, user id once the caller is authenticated.</summary>
     public static string CallerPartitionKey(HttpContext context)

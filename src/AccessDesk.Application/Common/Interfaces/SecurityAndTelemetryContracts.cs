@@ -149,4 +149,30 @@ public interface IAccessDeskMetrics
 
     /// <summary>Age of the oldest undelivered outbox message, as a gauge.</summary>
     void RecordOutboxLag(TimeSpan lag);
+
+    /// <summary>
+    /// One handled request. <paramref name="routeTemplate"/> is the matched route pattern
+    /// (<c>api/requests/{id:int}</c>), never the path: a label per request id would end the
+    /// scrape, not measure it.
+    /// </summary>
+    void RecordHttpRequest(string method, string routeTemplate, int statusCode, double elapsedSeconds);
+
+    /// <summary>A refused authentication, by reason. The reasons are a closed set so the
+    /// series count stays bounded.</summary>
+    void RecordAuthFailure(string reason);
+
+    /// <summary>A rate limit decision that refused a caller, by policy and reason.</summary>
+    void RecordRateLimitRejection(string policy, string reason);
+
+    /// <summary>
+    /// A rate limit decision taken while the shared store was unreachable. Failing open is a
+    /// decision, not an absence: it has to be countable or an outage looks like calm traffic.
+    /// </summary>
+    void RecordRateLimitStoreOutage(string policy, bool failedClosed);
+
+    /// <summary>The outcome of one audit chain verification.</summary>
+    void RecordAuditChainVerification(bool isValid);
+
+    /// <summary>Sessions that are neither ended nor expired.</summary>
+    void SetActiveSessions(long count);
 }
