@@ -1,382 +1,248 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowRightLeft, Search, UserRoundPlus, UserRoundX, Users } from 'lucide-react';
-import { apiErrorMessage, useDirectory, useJoiner, useLeaver, useMover } from '../api/hooks';
+import { useDirectory, useJoiner, useLeaver, useMover } from '../api/hooks';
+import { Dialog } from '../components/Dialog';
+import { Badge, Notice, PageHead, SectionHead, Skeleton } from '../components/kit';
 import type { DirectoryUser } from '../api/types';
-import { PageHeader } from '../components/PageHeader';
-import { Panel } from '../components/Panel';
-import { Drawer, Dialog } from '../components/Overlay';
-import { Notice } from '../components/StatusBadge';
-import { EmptyState, ErrorState } from '../components/EmptyState';
-import { TableSkeleton } from '../components/Skeleton';
-import {
-  btnDanger,
-  btnPrimary,
-  btnSecondary,
-  fieldClass,
-  hintClass,
-  labelClass,
-  selectClass,
-  tableClass,
-  tdClass,
-  thClass,
-  trStatic,
-} from '../components/ui';
-import { formatDate, initials, plural } from '../lib/format';
+import s from '../styles/ui.module.css';
 
+/** Joiners, movers and leavers: the directory the rest of the product reads. */
 export const JmlPage: React.FC = () => {
-  const [search, setSearch] = useState('');
-  const [showInactive, setShowInactive] = useState(true);
-  const [joinerOpen, setJoinerOpen] = useState(false);
-  const [leaverTarget, setLeaverTarget] = useState<DirectoryUser | null>(null);
-  const [formError, setFormError] = useState('');
-  const [result, setResult] = useState('');
-
-  const [firstName, setFirstName] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [email, setEmail] = useState('');
-  const [managerId, setManagerId] = useState('');
-
-  const directory = useDirectory();
+  const { data: directory, isLoading } = useDirectory(true);
   const joiner = useJoiner();
   const mover = useMover();
   const leaver = useLeaver();
 
-  const users = directory.data ?? [];
-  const managers = users.filter((user) => user.isActive && user.roles.includes('Manager'));
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState<'joiner' | 'mover' | 'leaver' | null>(null);
+  const [target, setTarget] = useState<DirectoryUser | null>(null);
+  const [form, setForm] = useState({ firstName: '', lastName: '', email: '', managerId: '', newManagerId: '' });
+  const [result, setResult] = useState('');
+  const [error, setError] = useState('');
 
-  const visible = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return users.filter((user) => {
-      if (!showInactive && !user.isActive) return false;
-      if (!term) return true;
-      return (
-        user.fullName.toLowerCase().includes(term) ||
-        user.email.toLowerCase().includes(term) ||
-        (user.managerName ?? '').toLowerCase().includes(term)
-      );
-    });
-  }, [users, search, showInactive]);
+  const rows = useMemo(() => {
+    const people = directory ?? [];
+    return search ? people.filter((p) => `${p.fullName} ${p.email} ${p.roles.join(' ')}`.toLowerCase().includes(search.toLowerCase())) : people;
+  }, [directory, search]);
 
-  const activeCount = users.filter((user) => user.isActive).length;
-  const inactiveCount = users.length - activeCount;
+  const managers = (directory ?? []).filter((person) => person.isActive);
+
+  const close = () => {
+    setMode(null);
+    setTarget(null);
+    setError('');
+  };
+
+  const submit = async () => {
+    setError('');
+    try {
+      if (mode === 'joiner') {
+        await joiner.mutateAsync({
+          firstName: form.firstName,
+          lastName: form.lastName,
+          email: form.email,
+          managerId: form.managerId ? Number(form.managerId) : null,
+        });
+        setResult(`Added ${form.firstName} ${form.lastName}. They can sign in once a password is set.`);
+      } else if (mode === 'mover' && target) {
+        await mover.mutateAsync({ userId: target.id, newManagerId: Number(form.newManagerId) });
+        setResult(`${target.fullName} now reports to ${managers.find((p) => String(p.id) === form.newManagerId)?.fullName ?? 'a new manager'}.`);
+      } else if (mode === 'leaver' && target) {
+        await leaver.mutateAsync(target.id);
+        setResult(`${target.fullName} is deactivated and every active grant they held has ended.`);
+      }
+      setForm({ firstName: '', lastName: '', email: '', managerId: '', newManagerId: '' });
+      close();
+    } catch {
+      setError('The change did not go through. Try again.');
+    }
+  };
+
+  const busy = joiner.isPending || mover.isPending || leaver.isPending;
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Administration"
+    <div className={s.page}>
+      <PageHead
+        docket={['Administration', 'Lifecycle']}
         title="Lifecycle"
-        description="Joiner, mover and leaver events. A leaver revokes active grants and refresh tokens immediately; a mover flags the person’s access for review."
-        actions={
-          <button type="button" className={btnPrimary} onClick={() => setJoinerOpen(true)}>
-            <UserRoundPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            Onboard employee
-          </button>
-        }
-        meta={
+        standfirst="Joiners, movers and leavers. A leaver's active grants end the moment the account is deactivated, and the record stays."
+        aside={
           <>
-            <span>
-              {activeCount} active {plural(activeCount, 'person', 'people')}
-            </span>
-            <span aria-hidden="true" className="text-line-strong">·</span>
-            <span>{inactiveCount} deactivated</span>
+            <b>{(directory ?? []).filter((p) => p.isActive).length} active</b>
+            <span>{(directory ?? []).filter((p) => !p.isActive).length} deactivated</span>
           </>
         }
       />
 
-      <div role="status" aria-live="polite" className="empty:hidden">
-        {result && (
-          <Notice tone="ok" live title={result}>
-            The event is recorded in the audit log.
+      {result && (
+        <div style={{ marginTop: 'var(--s4)' }}>
+          <Notice tone="ok" title="Recorded">
+            {result}
           </Notice>
-        )}
-      </div>
-
-      <Panel
-        title="Employee directory"
-        hint="Who is active, who they report to, and the lifecycle actions available to them."
-        flush
-        action={
-          <Link to="/audit-logs" className={btnSecondary}>
-            Lifecycle history
-          </Link>
-        }
-      >
-        <div className="flex flex-col gap-3 border-b border-line px-4 py-3 sm:flex-row sm:items-center sm:px-5">
-          <div className="flex-1">
-            <label htmlFor="directory-search" className="sr-only">
-              Search the directory
-            </label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
-              <input
-                id="directory-search"
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search by name, email, or manager"
-                className={`${fieldClass} pl-8`}
-              />
-            </div>
-          </div>
-          <label className="flex items-center gap-2 text-[12.5px] text-ink-soft">
-            <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
-            Include deactivated people
-          </label>
         </div>
-
-        {directory.isLoading ? (
-          <TableSkeleton columns={5} rows={6} label="Loading the employee directory" />
-        ) : directory.isError ? (
-          <ErrorState
-            title="The directory could not load"
-            description="The governance service did not respond. No lifecycle action has been taken."
-            onRetry={() => void directory.refetch()}
-            retrying={directory.isFetching}
-          />
-        ) : visible.length === 0 ? (
-          <EmptyState
-            icon={Users}
-            title={search.trim() ? 'No one matches that search' : 'The directory is empty'}
-            description={
-              search.trim()
-                ? `Nothing matches “${search.trim()}”. Clear the search to see all ${users.length} people.`
-                : 'Onboard the first employee to create an account and assign a manager.'
-            }
-            action={
-              search.trim() ? (
-                <button type="button" className={btnSecondary} onClick={() => setSearch('')}>
-                  Clear search
-                </button>
-              ) : (
-                <button type="button" className={btnPrimary} onClick={() => setJoinerOpen(true)}>
-                  Onboard employee
-                </button>
-              )
-            }
-          />
-        ) : (
-          <div className="scroll-x">
-            <table className={tableClass}>
-              <thead>
-                <tr>
-                  <th scope="col" className={thClass}>Employee</th>
-                  <th scope="col" className={`${thClass} hidden md:table-cell`}>Manager</th>
-                  <th scope="col" className={`${thClass} hidden lg:table-cell`}>Roles</th>
-                  <th scope="col" className={thClass}>Status</th>
-                  <th scope="col" className={`${thClass} text-right`}>Lifecycle actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((user) => (
-                  <tr key={user.id} className={trStatic}>
-                    <td className={tdClass}>
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sunken text-[10.5px] font-semibold text-muted">
-                          {initials(user.fullName)}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-ink">{user.fullName}</p>
-                          <p className="truncate text-[11.5px] text-muted">{user.email}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className={`${tdClass} hidden text-ink-soft md:table-cell`}>
-                      {user.managerName ?? <span className="text-faint">Unassigned</span>}
-                    </td>
-                    <td className={`${tdClass} hidden lg:table-cell`}>
-                      <div className="flex flex-wrap gap-1">
-                        {user.roles.map((role) => (
-                          <span key={role} className="rounded bg-sunken px-1.5 py-px text-[10.5px] font-medium text-ink-soft">
-                            {role === 'AppOwner' ? 'App owner' : role === 'SecurityAdmin' ? 'Security admin' : role}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className={tdClass}>
-                      <span className={`text-[12px] font-medium ${user.isActive ? 'text-ok' : 'text-muted'}`}>
-                        {user.isActive ? 'Active' : 'Deactivated'}
-                      </span>
-                      {!user.isActive && user.deactivatedAt && (
-                        <p className="text-[11px] text-faint">{formatDate(user.deactivatedAt)}</p>
-                      )}
-                    </td>
-                    <td className={tdClass}>
-                      <div className="flex items-center justify-end gap-2">
-                        {user.isActive ? (
-                          <>
-                            <label htmlFor={`mover-${user.id}`} className="sr-only">
-                              New manager for {user.fullName}
-                            </label>
-                            <select
-                              id={`mover-${user.id}`}
-                              defaultValue=""
-                              disabled={mover.isPending}
-                              onChange={async (event) => {
-                                const value = event.target.value;
-                                if (!value) return;
-                                try {
-                                  await mover.mutateAsync({ userId: user.id, newManagerId: Number(value) });
-                                  setResult(`Changed ${user.fullName}'s manager. Their active access is now flagged for review.`);
-                                } catch (failure) {
-                                  setFormError(apiErrorMessage(failure, 'The manager change could not be applied.'));
-                                }
-                                event.target.value = '';
-                              }}
-                              className="h-8 max-w-36 rounded-md border border-line bg-surface px-2 text-[12px]"
-                            >
-                              <option value="">Change manager…</option>
-                              {managers
-                                .filter((manager) => manager.id !== user.id && manager.id !== user.managerId)
-                                .map((manager) => (
-                                  <option key={manager.id} value={manager.id}>
-                                    {manager.fullName}
-                                  </option>
-                                ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => setLeaverTarget(user)}
-                              className="inline-flex h-8 items-center gap-1 rounded-md border border-danger/25 px-2 text-[12px] font-medium text-danger transition-colors hover:bg-danger-soft"
-                            >
-                              <UserRoundX className="h-3.5 w-3.5" aria-hidden="true" />
-                              Leaver
-                            </button>
-                          </>
-                        ) : (
-                          <span className="text-[11.5px] text-faint">No actions</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      {formError && (
-        <Notice tone="danger" live title="Lifecycle action failed">
-          {formError}
-        </Notice>
       )}
 
-      <Drawer
-        open={joinerOpen}
-        onClose={() => setJoinerOpen(false)}
-        title="Onboard an employee"
-        subtitle="Creates an Employee account and assigns a manager."
-        footer={
-          <>
-            <button type="button" className={btnSecondary} onClick={() => setJoinerOpen(false)}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className={btnPrimary}
-              disabled={!firstName.trim() || !lastName.trim() || !email.trim() || joiner.isPending}
-              onClick={async () => {
-                setFormError('');
-                try {
-                  await joiner.mutateAsync({
-                    firstName: firstName.trim(),
-                    lastName: lastName.trim(),
-                    email: email.trim(),
-                    managerId: managerId ? Number(managerId) : null,
-                  });
-                  setResult(`Onboarded ${firstName.trim()} ${lastName.trim()}.`);
-                  setFirstName('');
-                  setLastName('');
-                  setEmail('');
-                  setManagerId('');
-                  setJoinerOpen(false);
-                } catch (failure) {
-                  setFormError(apiErrorMessage(failure, 'The account could not be created.'));
-                }
-              }}
-            >
-              {joiner.isPending ? 'Creating…' : 'Create account'}
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <Notice tone="info" title="What this creates">
-            An active Employee account with no access. Access is requested separately and needs two approvals.
-          </Notice>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="joiner-first" className={labelClass}>First name</label>
-              <input id="joiner-first" value={firstName} onChange={(event) => setFirstName(event.target.value)} className={`${fieldClass} mt-1.5`} />
-            </div>
-            <div>
-              <label htmlFor="joiner-last" className={labelClass}>Last name</label>
-              <input id="joiner-last" value={lastName} onChange={(event) => setLastName(event.target.value)} className={`${fieldClass} mt-1.5`} />
-            </div>
-          </div>
-          <div>
-            <label htmlFor="joiner-email" className={labelClass}>Work email</label>
-            <input id="joiner-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} className={`${fieldClass} mt-1.5`} placeholder="name@company.com" />
-          </div>
-          <div>
-            <label htmlFor="joiner-manager" className={labelClass}>Manager</label>
-            <select id="joiner-manager" value={managerId} onChange={(event) => setManagerId(event.target.value)} className={`${selectClass} mt-1.5`}>
-              <option value="">No manager assigned</option>
-              {managers.map((manager) => (
-                <option key={manager.id} value={manager.id}>{manager.fullName}</option>
-              ))}
-            </select>
-            <p className={`mt-1.5 ${hintClass}`}>
-              Without a manager the person cannot submit a request, because there is no first approver.
-            </p>
-          </div>
-          <p className={hintClass}>
-            The development seeder uses demo credentials. A production deployment needs a real onboarding credential flow
-            before this button is enabled for live use.
-          </p>
-        </div>
-      </Drawer>
+      <div className={s.inline} style={{ gap: 'var(--s2)', padding: 'var(--s4) 0 var(--s3)', flexWrap: 'wrap' }}>
+        <button type="button" className={`${s.btn} ${s.btnPrimary} ${s.btnSmall}`} onClick={() => setMode('joiner')} data-testid="open-joiner">
+          Add a joiner
+        </button>
+        <input
+          className={s.input}
+          style={{ maxWidth: 280 }}
+          placeholder="Filter people"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          aria-label="Filter people"
+        />
+        <span className={s.spacer} />
+        <span className={s.labelText}>{rows.length} shown</span>
+      </div>
+
+      {isLoading ? (
+        <Skeleton lines={8} />
+      ) : (
+        <table className={s.table}>
+          <thead>
+            <tr>
+              <th className={s.th}>Person</th>
+              <th className={s.th}>Email</th>
+              <th className={s.th}>Manager</th>
+              <th className={s.th}>Roles</th>
+              <th className={s.th}>State</th>
+              <th className={s.th} />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((person) => (
+              <tr key={person.id} className={s.tr} data-testid={`person-row-${person.id}`}>
+                <td className={`${s.td} ${s.tdName}`}>{person.fullName}</td>
+                <td className={s.td}>{person.email}</td>
+                <td className={s.td}>{person.managerName ?? '—'}</td>
+                <td className={s.td}>{person.roles.map((role) => (role === 'AppOwner' ? 'App owner' : role === 'SecurityAdmin' ? 'Security admin' : role)).join(', ')}</td>
+                <td className={s.td}>
+                  <span className={s.mono} style={{ color: person.isActive ? 'var(--verified)' : 'var(--faint)' }}>
+                    {person.isActive ? 'active' : 'deactivated'}
+                  </span>
+                </td>
+                <td className={s.td} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  {person.isActive && (
+                    <>
+                      <button
+                        type="button"
+                        className={`${s.btn} ${s.btnQuiet} ${s.btnSmall}`}
+                        onClick={() => {
+                          setTarget(person);
+                          setMode('mover');
+                          setForm((current) => ({ ...current, newManagerId: person.managerId ? String(person.managerId) : '' }));
+                        }}
+                        data-testid={`move-${person.id}`}
+                      >
+                        Move
+                      </button>
+                      <button
+                        type="button"
+                        className={`${s.btn} ${s.btnQuiet} ${s.btnSmall}`}
+                        onClick={() => {
+                          setTarget(person);
+                          setMode('leaver');
+                        }}
+                        data-testid={`leave-${person.id}`}
+                      >
+                        Make leaver
+                      </button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <div style={{ marginTop: 'var(--s5)' }}>
+        <SectionHead title="What each event does" />
+        <p className={s.hint} style={{ maxWidth: '70ch' }}>
+          A joiner gets an account with no access. A mover changes who approves them, which changes the approval path of everything
+          they request next. A leaver loses every active grant immediately.
+        </p>
+      </div>
 
       <Dialog
-        open={leaverTarget != null}
-        onClose={() => setLeaverTarget(null)}
-        tone="danger"
-        title="Process leaver"
-        description={
-          leaverTarget
-            ? `${leaverTarget.fullName} is deactivated. Every active grant is revoked and every refresh token is invalidated, so open sessions cannot continue.`
-            : undefined
-        }
-        footer={
+        open={mode !== null}
+        onClose={close}
+        title={mode === 'joiner' ? 'Add a joiner' : mode === 'mover' ? `Move ${target?.fullName ?? ''}` : `Make ${target?.fullName ?? ''} a leaver`}
+        eyebrow={mode === 'joiner' ? 'New account, no access' : mode === 'mover' ? 'Changes the approval path' : 'Ends every active grant'}
+        testId="jml-dialog"
+        actions={
           <>
-            <button type="button" className={btnSecondary} onClick={() => setLeaverTarget(null)}>
+            <button type="button" className={s.btn} onClick={close}>
               Cancel
             </button>
             <button
               type="button"
-              className={btnDanger}
-              disabled={leaver.isPending}
-              onClick={async () => {
-                if (!leaverTarget) return;
-                try {
-                  await leaver.mutateAsync(leaverTarget.id);
-                  setResult(`Processed the leaver event for ${leaverTarget.fullName}.`);
-                  setLeaverTarget(null);
-                } catch (failure) {
-                  setFormError(apiErrorMessage(failure, 'The leaver event could not be processed.'));
-                  setLeaverTarget(null);
-                }
-              }}
+              className={`${s.btn} ${mode === 'leaver' ? s.btnDanger : s.btnPrimary}`}
+              onClick={submit}
+              disabled={busy || (mode === 'joiner' && (!form.firstName || !form.email)) || (mode === 'mover' && !form.newManagerId)}
+              data-testid="confirm-jml"
             >
-              {leaver.isPending ? 'Processing…' : 'Process leaver'}
+              {busy ? 'Committing…' : mode === 'joiner' ? 'Add person' : mode === 'mover' ? 'Move' : 'Deactivate and end access'}
             </button>
           </>
         }
       >
-        <Notice tone="warn" title="This cannot be undone from this screen">
-          Re-activating a leaver means onboarding them again. Confirm the departure before continuing.
-        </Notice>
+        {mode === 'joiner' && (
+          <>
+            <div className={s.columns} style={{ gap: 'var(--s3)' }}>
+              <label className={s.field}>
+                <span className={s.label}>First name</span>
+                <input className={s.input} value={form.firstName} onChange={(event) => setForm({ ...form, firstName: event.target.value })} data-testid="joiner-first" />
+              </label>
+              <label className={s.field}>
+                <span className={s.label}>Last name</span>
+                <input className={s.input} value={form.lastName} onChange={(event) => setForm({ ...form, lastName: event.target.value })} data-testid="joiner-last" />
+              </label>
+            </div>
+            <label className={s.field}>
+              <span className={s.label}>Work email</span>
+              <input className={s.input} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="name@accessdesk.dev" data-testid="joiner-email" />
+            </label>
+            <label className={s.field}>
+              <span className={s.label}>Manager</span>
+              <select className={s.select} value={form.managerId} onChange={(event) => setForm({ ...form, managerId: event.target.value })}>
+                <option value="">No manager</option>
+                {managers.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.fullName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
+
+        {mode === 'mover' && (
+          <label className={s.field}>
+            <span className={s.label}>New manager</span>
+            <select className={s.select} value={form.newManagerId} onChange={(event) => setForm({ ...form, newManagerId: event.target.value })} data-testid="mover-manager">
+              <option value="">Select a manager…</option>
+              {managers
+                .filter((person) => person.id !== target?.id)
+                .map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.fullName}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+
+        {mode === 'leaver' && (
+          <p>
+            {target?.fullName} loses every active grant immediately and the account is deactivated. This cannot be undone from this
+            screen.
+          </p>
+        )}
+
+        {error && <p className={s.error}>{error}</p>}
       </Dialog>
     </div>
   );

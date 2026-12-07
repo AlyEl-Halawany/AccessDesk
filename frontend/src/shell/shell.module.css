@@ -1,0 +1,442 @@
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+}
+
+/* ------------------------------------------------------------------ bar */
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s4);
+  height: var(--bar-h);
+  padding: 0 var(--gutter);
+  background: var(--ground);
+  border-bottom: 1px solid var(--rule);
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.brandTag {
+  font-family: var(--font-data);
+  font-size: 8px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.commandWrap {
+  position: relative;
+  min-width: 0;
+  max-width: 620px;
+}
+
+.commandField {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 30px;
+  padding: 0 var(--s2) 0 9px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--raise);
+  transition: border-color var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out);
+}
+
+.commandField:hover {
+  border-color: var(--faint);
+}
+
+.commandFieldOpen,
+.commandField:focus-within {
+  border-color: var(--verified);
+  background: var(--raise-2);
+}
+
+.commandGlyph {
+  font-family: var(--font-data);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+  flex: none;
+}
+
+.commandInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+
+.commandInput::placeholder {
+  color: var(--faint);
+}
+
+.commandInput:focus {
+  outline: none;
+}
+
+.commandScope {
+  font-family: var(--font-data);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 2px 5px;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- results */
+
+.results {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  max-height: min(60vh, 520px);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  padding: var(--s2) 0;
+  animation: drop var(--t-mid) var(--ease-out) both;
+}
+
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.resultsGroup {
+  padding: 4px var(--s3) 2px;
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.result {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  padding: 6px var(--s3);
+  color: var(--muted);
+  font-size: var(--fs-body);
+}
+
+.resultActive {
+  background: var(--raise-2);
+  color: var(--ink);
+}
+
+.resultKind {
+  font-family: var(--font-data);
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+
+.resultLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resultMeta {
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.resultsEmpty {
+  padding: var(--s3);
+  color: var(--faint);
+  font-size: var(--fs-small);
+}
+
+/* ----------------------------------------------------------------- nav */
+
+.nav {
+  display: flex;
+  align-items: stretch;
+  gap: var(--s5);
+  height: var(--nav-h);
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--rule);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nav::-webkit-scrollbar {
+  display: none;
+}
+
+.navItem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--faint);
+  white-space: nowrap;
+  transition: color var(--t-fast) var(--ease-out);
+}
+
+.navItem:hover {
+  color: var(--ink);
+}
+
+.navItem::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: transparent;
+  transition: background var(--t-fast) var(--ease-out);
+}
+
+.navActive {
+  color: var(--ink);
+}
+
+.navActive::after {
+  background: var(--verified);
+}
+
+.navCount {
+  font-family: var(--font-data);
+  font-size: 9px;
+  color: var(--faint);
+  border: 1px solid var(--rule-strong);
+  border-radius: 2px;
+  padding: 0 3px;
+  min-width: 15px;
+  text-align: center;
+}
+
+.navActive .navCount {
+  color: var(--ink);
+  border-color: var(--faint);
+}
+
+/* ---------------------------------------------------------------- main */
+
+.main {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: calc(var(--hint-h) + var(--s6));
+}
+
+/* --------------------------------------------------------------- hints */
+
+.hints {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  height: var(--hint-h);
+  padding: 0 var(--gutter);
+  background: var(--ground);
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.hintItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.hintKey {
+  color: var(--muted);
+  border: 1px solid var(--rule-strong);
+  border-radius: 2px;
+  padding: 1px 4px;
+  font-size: 8.5px;
+}
+
+.hintRight {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.hintOk {
+  color: var(--verified);
+}
+
+/* ---------------------------------------------------------------- user */
+
+.userButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 28px;
+  padding: 0 7px 0 4px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  font-family: var(--font-data);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  transition: border-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.userButton:hover {
+  color: var(--ink);
+  border-color: var(--faint);
+}
+
+.avatar {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  background: var(--raise-2);
+  color: var(--ink);
+  font-size: 8.5px;
+  letter-spacing: 0.02em;
+}
+
+.userMenu {
+  position: absolute;
+  right: var(--gutter);
+  top: calc(var(--bar-h) - 4px);
+  z-index: 50;
+  width: 264px;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  padding: var(--s3);
+  animation: drop var(--t-mid) var(--ease-out) both;
+}
+
+.userMenuName {
+  font-size: var(--fs-row);
+  color: var(--ink);
+}
+
+.userMenuEmail {
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  margin-top: 2px;
+}
+
+.roleList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: var(--s2);
+}
+
+.barRight {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  position: relative;
+}
+
+.context {
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-family: var(--font-data);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.bell:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
+.bellCount {
+  color: var(--expiring);
+}
+
+@media (max-width: 900px) {
+  /* One row, always: the command bar shrinks its input rather than wrapping. */
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: 0 var(--s4);
+  }
+
+  .commandWrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .context,
+  .hints {
+    display: none;
+  }
+
+  .nav {
+    padding: 0 var(--s4);
+    gap: var(--s4);
+  }
+
+  .main {
+    padding-bottom: 0;
+  }
+}
