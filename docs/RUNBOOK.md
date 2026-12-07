@@ -224,6 +224,10 @@ SET Status = 'Pending',
 WHERE Id = @id AND Status = 'DeadLettered';
 ```
 
+Run it from psql or SSMS rather than from inside the application: the processor builds a fresh
+scope per message, so a statement from another connection cannot leave the running app holding a
+stale row.
+
 ```sql
 -- Confirm it moved.
 SELECT Id, Status, AttemptCount, ProcessedAt, LEFT(LastError, 200) AS error
