@@ -118,7 +118,7 @@ public class AccessRequest : BaseEntity
         Touch();
 
         AddDomainEvent(new RequestApprovedEvent(
-            Id, RequesterId, managerId, IsFinalOwnerApproval: false, Status, DateTime.UtcNow));
+            Id, RequesterId, ApplicationId, managerId, IsFinalOwnerApproval: false, Status, DateTime.UtcNow));
     }
 
     /// <summary>
@@ -139,7 +139,7 @@ public class AccessRequest : BaseEntity
         Touch();
 
         AddDomainEvent(new RequestApprovedEvent(
-            Id, RequesterId, ownerId, IsFinalOwnerApproval: true, Status, DateTime.UtcNow));
+            Id, RequesterId, ApplicationId, ownerId, IsFinalOwnerApproval: true, Status, DateTime.UtcNow));
     }
 
     /// <summary>Reject at any active approval step. A reason is mandatory.</summary>
