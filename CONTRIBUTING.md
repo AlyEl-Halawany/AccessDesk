@@ -1,4 +1,7 @@
-# AccessDesk agent rules
+# Working in this repository
+
+Conventions, the rules that are easy to break by accident, and the commands that
+actually work. Read this before changing anything; `docs/` explains the reasoning.
 
 ## What this is
 
@@ -72,10 +75,11 @@ Startup runs `Database.MigrateAsync()` outside `Testing`, then `DatabaseSeeder` 
 then the audit chain backfill. The backfill does not take the chain lease, so never start two
 instances against a database that has not been backfilled. See `docs/MIGRATION.md`.
 
-## Working agreement
+## Conventions
 
-- Run `dotnet build`, `dotnet test` and, for frontend edits, `npm run typecheck && npm run build`
-  before every commit.
+- `dotnet build` and `dotnet test` pass before a commit lands, and for frontend edits so does
+  `npm run typecheck && npm run build`. CI enforces it, but the round trip through CI is slower
+  than the one on your machine.
 - Small, focused commits with a message that says what changed and why.
 - Keep docs factual and traceable to a file. `docs/TESTING.md` maps each claim to the engine that
   proves it; `docs/KNOWN_LIMITATIONS.md` says what is not proven.
