@@ -78,6 +78,14 @@ export function expiryTone(days: number | null): AgingTone {
   return 'fresh';
 }
 
+/** Compact days-remaining figure for the right-hand column of a row. */
+export function leftLabel(days: number | null): string {
+  if (days == null) return 'No expiry';
+  if (days < 0) return `${Math.abs(days)} d over`;
+  if (days === 0) return 'Today';
+  return `${days} d left`;
+}
+
 export function expiryLabel(days: number | null): string {
   if (days == null) return 'No expiry';
   if (days < 0) return `Expired ${Math.abs(days)} d ago`;
