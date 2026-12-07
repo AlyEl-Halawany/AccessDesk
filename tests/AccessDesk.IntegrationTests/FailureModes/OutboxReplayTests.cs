@@ -85,7 +85,10 @@ public class OutboxReplayTests : IAsyncLifetime
         broken.DeliveryCount.Should().Be(2);
 
         // The recovery that ships: the audited endpoint replays through the store, which resets
-        // the row only while it is still dead-lettered.
+        // the row only while it is still dead-lettered. The endpoint does that in its own request
+        // scope, so drop what this long-lived test context holds: the store then reads the row -
+        // including the lease the claim wrote - from the database, as the endpoint would.
+        _db.ChangeTracker.Clear();
         var replayed = await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now);
         replayed.Should().BeTrue("the row is Pending again and claimable");
 
@@ -108,6 +111,8 @@ public class OutboxReplayTests : IAsyncLifetime
         _now = _now.AddSeconds(3);
         await Processor(broken).RunCycleAsync();
 
+        // Same as above: the replay runs in its own scope, not on top of this context's tracker.
+        _db.ChangeTracker.Clear();
         (await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now)).Should().BeTrue();
         await Processor(working).RunCycleAsync();
         working.DeliveryCount.Should().Be(1);
