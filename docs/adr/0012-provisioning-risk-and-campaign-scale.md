@@ -1,8 +1,7 @@
-# 12. Provisioning over SCIM, explainable risk, and certification that survives volume
+# ADR 0012: Provisioning over SCIM, Explainable Risk, and Certification That Survives Volume
 
-## Status
-
-Accepted (2026-12-07).
+- **Status:** Accepted
+- **Date:** 2026-12-07
 
 ## Context
 
