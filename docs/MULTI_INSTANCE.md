@@ -148,7 +148,16 @@ one it is looking at.
 | Login fails closed and the global limit fails open when the store is down | `RateLimitMultiInstanceTests` (two cases) | Unavailable-store double |
 | Readiness separates process-local, reachable and unreachable shared state | `DistributedStateHealthCheckTests` | In-memory and unavailable doubles |
 | The store contract (compare-and-delete, compare-and-extend, atomic window) | `InMemoryDistributedStateStoreTests` | In-memory double |
-| All of the above against a real Redis | `RedisMultiInstanceTests` | Real Redis, skipped without `ACCESSDESK_REDIS_CONNECTION` |
+| Releasing a chain lease twice is a no-op | `RedisMultiInstanceTests` | Real Redis |
+| The expiry worker claims a grant before expiring it, and a lost claim is a skip, not a dead letter | `AccessExpiryServiceTests`, `ExpiryClaimTransactionTests` | Compare-and-set double, and SQLite with the real claim |
+| All of the above against a real Redis | `RedisMultiInstanceTests` | Real Redis; runs in CI, skipped without `ACCESSDESK_REDIS_CONNECTION` |
+
+Two API instances over one SQL Server and one Redis - concurrent approval of one request,
+concurrent leaver revocation, concurrent audit writes against the chain, revocation crossing
+instances - is **not** in this suite. It was deliberately left unbuilt: the branch was written on
+a machine with no SQL Server, so the suite could not be compiled and run before hand-over, and an
+unexecuted suite was worth less than the tests above. CI has not run it either. Everything in the
+table above did run.
 
 ### What the double does not prove
 

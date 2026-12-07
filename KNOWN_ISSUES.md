@@ -7,10 +7,10 @@
 5. **Frontend JavaScript bundle size advisory.** `npm run build` succeeds cleanly with Vite's advisory that the single minified chunk (~838 kB) exceeds 500 kB due to Recharts; route-level `React.lazy()` code splitting can reduce initial bundle size.
 6. **External OIDC provider validation is an abstraction seam.** `IExternalIdentityProvider` and `OidcSettings` define the external IdP contract (`GET /api/auth/providers`), pending binding to a live Entra ID/Okta tenant.
 7. **Outbox delivery is at-least-once for email.** A crash between a successful SMTP send and the delivery-receipt commit can repeat one email. Notifications are exactly-once because their receipt commits with the row. A transactional email provider with an idempotency key would close the email window.
-8. **No dead-letter replay endpoint.** Dead-lettered outbox messages are visible through `/metrics`, `/health/ready` and the table itself, but replaying one means setting its status back to `Pending` by hand.
+8. ~~**No dead-letter replay endpoint.**~~ **Closed on `fix/production-gaps`.** `GET /api/outbox/dead-letters` lists dead letters and `POST /api/outbox/dead-letters/{id}/replay` puts one back in the queue. Both go through the existing policy layer (`ViewOutboxDeadLetters`, `ReplayOutboxDeadLetter`, SecurityAdmin only), and a replay is written to the audit chain with the acting principal, the message id and the dead-letter reason it recovered from. The transition is a conditional update, so a second replay is refused with a 409 whose `ProblemDetails` body names the message.
 9. **Historical Compose commit.** Early git commit `e04df7a` contained development-only Compose fallback values; current `docker-compose.yml` requires explicit environment variables. No production secrets exist in the repository.
-10. **The Redis implementation is not exercised in CI.** `RedisMultiInstanceTests` skips unless `ACCESSDESK_REDIS_CONNECTION` is set, and no CI job provides a Redis service, so the store's deployment configuration is proven only by the in-process double. Adding a `redis:7-alpine` service to the `backend` job would close this.
-11. **Authorization rules are code, not configuration.** Every route gate and resource check comes from one policy catalogue (`docs/adr/0011-resource-aware-authorization.md`), so a new endpoint cannot be added without naming its policy. Changing a rule still means a deploy. The rules are proved against EF InMemory and resource snapshots; nothing runs against SQL Server, and no test exercises a role change concurrent with a decision.
+10. ~~**The Redis implementation is not exercised in CI.**~~ **Closed on `fix/production-gaps`.** The `backend` job now starts a `redis:7-alpine` service with a health check and sets `ACCESSDESK_REDIS_CONNECTION` and `DistributedState__RedisConnectionString` for the integration step, so `RedisMultiInstanceTests` run there. Running them locally against a real `redis-server` found a defect the in-process double had hidden: releasing an audit-chain lease was not idempotent, so the second dispose of a lease threw. Fixed in `6dea851`.
+11. **Authorization rules are code, not configuration.** Every route gate and resource check comes from one policy catalogue (`docs/adr/0011-resource-aware-authorization.md`), so a new endpoint cannot be added without naming its policy. Changing a rule still means a deploy. The rules are proved against EF InMemory and resource snapshots, and nothing runs against SQL Server. A role change concurrent with a decision is now covered in part: `RoleChangeDecisionTests` races a manager decision against a mover that changes the manager relationship, and asserts one approval at most, no approval once the standing is gone, and an actor on every audit row. It runs on the in-memory provider, which raises no row-version conflict, so it proves the outcome rules and not the locking.
 
 ## Defects found while writing the documentation (2026-12-07)
 
@@ -49,6 +49,25 @@ appropriate document as well, and the entries below describe what was wrong befo
    publishes before it saves and does not catch, so with the store down the replay returns 500 and
    the account-wide revocation never commits. The attacker gains nothing, but the lockdown does not
    happen. See `docs/FAILURE_MODES.md` entry 8.
+
+## Verified State (2026-12-07, `fix/production-gaps`)
+
+Branch `fix/production-gaps`, cut from `729c9ae`.
+
+- `dotnet build AccessDesk.slnx`: 0 errors, 0 warnings.
+- `dotnet test` with a real Redis and no SQL Server: **163 unit tests and 96 integration tests passed, 7 skipped** (3 SQL Server, 4 Redis).
+- The four Redis-gated tests were run here against `redis-server` 7 on `127.0.0.1:6379`; they were not skipped.
+
+### Locally verified, and CI-only
+
+| Claim | Where it is proven |
+| --- | --- |
+| Releasing an audit-chain lease is idempotent, and the chain lock admits one instance at a time | Locally, against a real Redis (`RedisMultiInstanceTests`) |
+| The store's Lua scripts, `SET NX PX`, compare-and-delete and compare-and-extend behave as written | Locally, against a real Redis |
+| The expiry worker claims before it works, skips a lost claim, and gives a claim back when it gives up on a grant | Locally: unit tests over a compare-and-set double, and four SQLite tests over the claim as it is written to a relational store |
+| A dead letter can be listed and replayed by a SecurityAdmin, is audited, and a second replay is refused | Locally, integration tests over the real host |
+| A decision and a change to the approver's standing leave one coherent outcome | Locally, but on the in-memory provider: the outcome rules, not the locking |
+| Two API instances over one SQL Server and one Redis (concurrent approval of one request, concurrent leaver revocation, concurrent audit writes, token revocation crossing instances) | **Not written.** Deliberately not built: this host has no SQL Server, so the suite could not be compiled and run before hand-over, and shipping an unexecuted suite was worth less than the tests above. CI is its first possible execution. |
 
 ## Verified State (2026-12-07, cascade-path fix)
 
