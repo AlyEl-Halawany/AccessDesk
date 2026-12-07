@@ -1,781 +1,698 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowRight,
-  ClipboardCheck,
-  Clock,
-  Inbox,
-  KeyRound,
-  Plus,
-  ShieldAlert,
-  ShieldCheck,
-  TriangleAlert,
-} from 'lucide-react';
-import { useAuth } from '../auth/AuthContext';
-import {
+  useApproveRequest,
   useAuditIntegrity,
   useAuditLogs,
   useDashboard,
   useFlaggedRequests,
-  useMyAccess,
   useMyRequests,
-  useMyReviewItems,
   usePendingApprovals,
+  useRejectRequest,
+  useResolveSodConflict,
   useReviewCampaigns,
+  useSodRules,
 } from '../api/hooks';
-import type { AccessRequest, ReviewCampaign, ReviewItem } from '../api/types';
-import { Panel } from '../components/Panel';
-import { PrimaryStat, Stat, DistributionBar, ProgressLine } from '../components/Metric';
-import { StatusBadge, AgingTag, ToneChip, statusMeta } from '../components/StatusBadge';
-import { EmptyState, ErrorState } from '../components/EmptyState';
-import { MetricSkeleton, TableSkeleton, ListSkeleton } from '../components/Skeleton';
-import { btnPrimary, btnSecondary, linkClass, tdClass, thClass, tableClass, trInteractive } from '../components/ui';
-import {
-  aging,
-  daysUntil,
-  expiryLabel,
-  expiryTone,
-  formatAuditAction,
-  formatDate,
-  formatLongDate,
-  formatRelative,
-  greeting,
-  isInFlight,
-  plural,
-} from '../lib/format';
+import type { AccessRequest, ExpiringGrant, FlaggedRequest, ReviewCampaign, SodRule } from '../api/types';
+import { useAuth } from '../auth/AuthContext';
+import { Dialog } from '../components/Dialog';
+import { Badge, ChainRows, Empty, Kv, Meter, Notice, PageHead, RequestStatusBadge, Seal, SectionHead, Skeleton } from '../components/kit';
+import { useListKeys } from '../shell/useListKeys';
+import { aging, daysUntil, expiryLabel, formatDate, formatLongDate, formatRelative, greeting, leftLabel } from '../lib/format';
+import s from '../styles/ui.module.css';
 
-/* ------------------------------------------------------------------ header */
+type Item =
+  | { key: string; kind: 'conflict'; request: FlaggedRequest }
+  | { key: string; kind: 'approval'; request: AccessRequest }
+  | { key: string; kind: 'campaign'; campaign: ReviewCampaign }
+  | { key: string; kind: 'expiring'; grant: ExpiringGrant };
 
-const HomeHeader: React.FC<{ headline: React.ReactNode; name: string }> = ({ headline, name }) => (
-  <header>
-    <p className="eyebrow">{formatLongDate(new Date())}</p>
-    <h1 className="mt-1.5 font-serif text-[27px] leading-tight tracking-[-0.01em] text-ink sm:text-[31px]">
-      {greeting()}, {name}
-    </h1>
-    <p className="mt-2 max-w-[70ch] text-[13.5px] leading-relaxed text-ink-soft">{headline}</p>
-  </header>
-);
-
-/* ------------------------------------------------------------- queue rows */
-
-const QueueRow: React.FC<{ request: AccessRequest }> = ({ request }) => {
-  const age = aging(request.createdAt);
-  return (
-    <li className="border-b border-line/70 last:border-0">
-      <Link
-        to="/approvals"
-        className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-sunken sm:px-5"
-        aria-label={`Open ${request.requesterName}'s request for ${request.applicationName} in the approval inbox`}
-      >
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] text-ink">
-            <span className="font-medium">{request.requesterName}</span>
-            <span className="mx-1.5 text-line-strong">→</span>
-            <span className="font-medium">{request.applicationName}</span>
-            <span className="ml-2 text-[12px] text-muted">
-              {request.requestedLevel} · {request.durationDays} d
-            </span>
-          </p>
-          <p className="mt-0.5 line-clamp-1 text-[12px] text-muted">{request.justification}</p>
-        </div>
-        <div className="hidden shrink-0 text-right sm:block">
-          <StatusBadge status={request.status} />
-          <div className="mt-0.5">
-            <AgingTag label={age.label} tone={age.tone} />
-          </div>
-        </div>
-        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
-      </Link>
-    </li>
-  );
-};
-
-/* -------------------------------------------------------- approver surface */
-
-const ApproverSurface: React.FC<{
-  pending: AccessRequest[] | undefined;
-  isLoading: boolean;
-  isError: boolean;
-  onRetry: () => void;
-  reviewItems: ReviewItem[] | undefined;
-  isManager: boolean;
-}> = ({ pending, isLoading, isError, onRetry, reviewItems, isManager }) => {
-  const queue = pending ?? [];
-  const buckets = { fresh: 0, steady: 0, slow: 0, stale: 0 };
-  for (const request of queue) {
-    const tone = aging(request.createdAt).tone;
-    buckets[tone] += 1;
-  }
-  const overThreeDays = buckets.slow + buckets.stale;
-  const oldest = queue.length
-    ? queue.reduce((a, b) => (new Date(a.createdAt) < new Date(b.createdAt) ? a : b))
-    : null;
-  const overdueItems = (reviewItems ?? []).filter((item) => item.isOverdue).length;
-
-  return (
-    <>
-      <Panel
-        title="Waiting on your decision"
-        hint={
-          queue.length > 0
-            ? 'Oldest first. Every item here is blocked on you, not on the requester.'
-            : 'Requests that need your sign-off land here.'
-        }
-        action={
-          queue.length > 0 ? (
-            <Link to="/approvals" className={btnPrimary}>
-              Open approval inbox
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          ) : undefined
-        }
-        flush
-      >
-        {isLoading ? (
-          <div className="grid gap-6 px-5 py-5 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
-            <MetricSkeleton />
-            <div className="space-y-3">
-              <MetricSkeleton />
-            </div>
-          </div>
-        ) : isError ? (
-          <ErrorState compact onRetry={onRetry} retrying={false} />
-        ) : queue.length === 0 ? (
-          <EmptyState
-            icon={Inbox}
-            tone="ok"
-            title="Your queue is clear"
-            description={
-              isManager
-                ? 'Nothing is waiting on you. When someone on your team requests access, it appears here and in your inbox within a minute of submission.'
-                : 'Nothing is waiting on you. Owner approvals appear here as soon as a manager approves a request for an application you own.'
-            }
-            action={
-              <Link to="/reviews" className={btnSecondary}>
-                <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Check access reviews
-              </Link>
-            }
-          />
-        ) : (
-          <>
-            <div className="grid gap-5 border-b border-line px-4 py-4 sm:px-5 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] lg:gap-8">
-              <PrimaryStat
-                label="In your queue"
-                value={queue.length}
-                unit={plural(queue.length, 'request')}
-                tone={overThreeDays > 0 ? 'warn' : 'default'}
-                hint={
-                  overThreeDays > 0
-                    ? `${overThreeDays} ${plural(overThreeDays, 'request')} older than three days. ${oldest ? `The oldest has waited ${aging(oldest.createdAt).label.replace(' in queue', '')}.` : ''}`
-                    : 'All of these arrived in the last three days.'
-                }
-              />
-              <div className="self-center">
-                <DistributionBar
-                  segments={[
-                    { key: 'fresh', label: 'under 1 day', count: buckets.fresh, className: 'bg-[#7fb8b0]' },
-                    { key: 'steady', label: '1–3 days', count: buckets.steady, className: 'bg-[#d4a94a]' },
-                    { key: 'slow', label: '3–7 days', count: buckets.slow, className: 'bg-[#c07a2c]' },
-                    { key: 'stale', label: 'over 7 days', count: buckets.stale, className: 'bg-danger' },
-                  ]}
-                  caption="Age of each request since submission. Anything past three days is worth a decision today."
-                />
-              </div>
-            </div>
-            <ul>
-              {queue.slice(0, 5).map((request) => (
-                <QueueRow key={request.id} request={request} />
-              ))}
-            </ul>
-          </>
-        )}
-      </Panel>
-
-      {isManager && (
-        <Panel
-          title="Certifications assigned to you"
-          hint="Access reviews that need your decision as the employee’s manager."
-          action={
-            <Link to="/reviews" className={btnSecondary}>
-              Review queue
-            </Link>
-          }
-        >
-          {!reviewItems ? (
-            <MetricSkeleton />
-          ) : reviewItems.length === 0 ? (
-            <div className="flex items-center gap-2.5 text-[12.5px] text-muted">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-ok" aria-hidden="true" />
-              No certification items are waiting on you.
-            </div>
-          ) : (
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-[19px] font-semibold leading-none tabular text-ink">{reviewItems.length}</p>
-                <p className="mt-1.5 text-[12px] text-muted">
-                  {plural(reviewItems.length, 'access item')} to confirm or revoke
-                  {overdueItems > 0 && (
-                    <>
-                      {' · '}
-                      <span className="font-medium text-danger">{overdueItems} overdue</span>
-                    </>
-                  )}
-                </p>
-              </div>
-              <ToneChip tone={overdueItems > 0 ? 'danger' : 'warn'}>
-                due {formatDate(reviewItems[0]?.dueDate)}
-              </ToneChip>
-            </div>
-          )}
-        </Panel>
-      )}
-    </>
-  );
-};
-
-/* ------------------------------------------------------- requester surface */
-
-const GrantRow: React.FC<{ grant: AccessRequest }> = ({ grant }) => {
-  const days = daysUntil(grant.expiresAt);
-  const tone = expiryTone(days);
-  return (
-    <li className="flex items-center gap-3 border-b border-line/70 px-4 py-2.5 last:border-0 sm:px-5">
-      <KeyRound className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[12.5px] font-medium text-ink">{grant.applicationName}</p>
-        <p className="text-[11.5px] text-muted">
-          {grant.requestedLevel} · granted {formatDate(grant.accessGrantedAt)}
-        </p>
-      </div>
-      <span
-        className={`shrink-0 text-[11.5px] font-medium ${
-          tone === 'stale' ? 'text-danger' : tone === 'slow' ? 'text-warn' : 'text-muted'
-        }`}
-      >
-        {expiryLabel(days)}
-      </span>
-    </li>
-  );
-};
-
-const InFlightRow: React.FC<{ request: AccessRequest }> = ({ request }) => {
-  return (
-    <li className="border-b border-line/70 px-4 py-2.5 last:border-0 sm:px-5">
-      <div className="flex items-center justify-between gap-3">
-        <p className="truncate text-[12.5px] font-medium text-ink">{request.applicationName}</p>
-        <StatusBadge status={request.status} />
-      </div>
-      <p className="mt-0.5 text-[11.5px] text-muted">
-        {request.requestedLevel} · {request.durationDays} d · submitted {formatRelative(request.createdAt)}
-      </p>
-    </li>
-  );
-};
-
-const RequesterSurface: React.FC<{
-  grants: AccessRequest[] | undefined;
-  grantsLoading: boolean;
-  inFlight: AccessRequest[];
-  inFlightLoading: boolean;
-  expiringSoon: { id: number; applicationName: string; level: string; expiresAt: string }[];
-}> = ({ grants, grantsLoading, inFlight, inFlightLoading, expiringSoon }) => {
-  const active = grants ?? [];
-  const soonest = active
-    .map((grant) => ({ grant, days: daysUntil(grant.expiresAt) }))
-    .filter((entry) => entry.days != null)
-    .sort((a, b) => (a.days ?? 0) - (b.days ?? 0))[0];
-
-  return (
-    <Panel
-      title="Your access"
-      hint="What you hold right now, and when it runs out."
-      action={
-        <Link to="/my-access" className={btnSecondary}>
-          All access
-        </Link>
-      }
-      flush
-    >
-      {grantsLoading ? (
-        <div className="px-5 py-5">
-          <MetricSkeleton />
-        </div>
-      ) : active.length === 0 && inFlight.length === 0 ? (
-        <EmptyState
-          icon={KeyRound}
-          title="You do not hold any access yet"
-          description="Once a request is approved by your manager and the application owner, the grant appears here with its expiry date."
-          action={
-            <Link to="/requests/new" className={btnPrimary}>
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Request access
-            </Link>
-          }
-        />
-      ) : (
-        <>
-          <div className="grid grid-cols-2 divide-x divide-line border-b border-line">
-            <div className="px-4 py-3 sm:px-5">
-              <Stat
-                label="Active grants"
-                value={active.length}
-                hint={soonest ? `${soonest.grant.applicationName} — ${expiryLabel(soonest.days).toLowerCase()}` : 'No expiry dates set'}
-              />
-            </div>
-            <div className="px-4 py-3 sm:px-5">
-              <Stat
-                label="In flight"
-                value={inFlight.length}
-                hint={inFlight.length > 0 ? 'Awaiting a decision' : 'Nothing submitted'}
-                tone={inFlight.length > 0 ? 'warn' : 'default'}
-              />
-            </div>
-          </div>
-
-          {expiringSoon.length > 0 && (
-            <div className="border-b border-line bg-warn-soft/60 px-4 py-2.5 sm:px-5">
-              <p className="flex items-center gap-1.5 text-[12px] font-medium text-warn">
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                {expiringSoon.length} {plural(expiringSoon.length, 'grant')} expiring within 7 days
-              </p>
-              <p className="mt-0.5 text-[11.5px] text-warn/90">
-                {expiringSoon.map((grant) => `${grant.applicationName} (${expiryLabel(daysUntil(grant.expiresAt)).toLowerCase()})`).join(', ')}
-              </p>
-            </div>
-          )}
-
-          {active.length > 0 && (
-            <ul>
-              {active.slice(0, 4).map((grant) => (
-                <GrantRow key={grant.id} grant={grant} />
-              ))}
-            </ul>
-          )}
-
-          {(inFlight.length > 0 || inFlightLoading) && (
-            <div className="border-t border-line">
-              <p className="px-4 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-faint sm:px-5">
-                In flight
-              </p>
-              {inFlightLoading ? (
-                <div className="px-5 pb-4">
-                  <MetricSkeleton />
-                </div>
-              ) : (
-                <ul>
-                  {inFlight.slice(0, 3).map((request) => (
-                    <InFlightRow key={request.id} request={request} />
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-2.5 sm:px-5">
-            <Link to="/requests" className={linkClass + ' text-[12.5px] font-medium'}>
-              See request history
-            </Link>
-            <Link to="/requests/new" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent hover:underline">
-              Request more
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </Link>
-          </div>
-        </>
-      )}
-    </Panel>
-  );
-};
-
-/* ------------------------------------------------------------ admin panels */
-
-const AdminPosture: React.FC<{
-  flagged: number | undefined;
-  flaggedLoading: boolean;
-  overdueReviews: number | undefined;
-  pendingOrg: number | undefined;
-  campaigns: ReviewCampaign[] | undefined;
-  integrity: { isValid: boolean; totalRecords: number } | undefined;
-}> = ({ flagged, flaggedLoading, overdueReviews, pendingOrg, campaigns, integrity }) => {
-  const openIssues = (flagged ?? 0) + (overdueReviews ?? 0);
-  return (
-    <Panel
-      title="Governance exceptions"
-      hint="Items that need a security admin decision, ordered by policy risk."
-      action={
-        <Link to="/applications" className={btnSecondary}>
-          SoD queue
-        </Link>
-      }
-      flush
-    >
-      {flaggedLoading ? (
-        <div className="px-5 py-5">
-          <MetricSkeleton />
-        </div>
-      ) : (
-        <>
-          <div className="grid gap-5 border-b border-line px-4 py-4 sm:px-5 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] lg:gap-8">
-            <PrimaryStat
-              label="Open exceptions"
-              value={openIssues}
-              unit={plural(openIssues, 'item')}
-              tone={openIssues > 0 ? 'danger' : 'ok'}
-              hint={
-                openIssues > 0
-                  ? 'Separation-of-duties conflicts and certification campaigns past their due date.'
-                  : 'No separation-of-duties conflicts or overdue campaigns right now.'
-              }
-            />
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-4 self-center sm:grid-cols-3">
-              <div>
-                <dt className="text-[11.5px] text-muted">SoD conflicts</dt>
-                <dd className={`mt-1 text-[17px] font-semibold leading-none tabular ${(flagged ?? 0) > 0 ? 'text-danger' : 'text-ink'}`}>
-                  {flagged ?? 0}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[11.5px] text-muted">Overdue campaigns</dt>
-                <dd className={`mt-1 text-[17px] font-semibold leading-none tabular ${(overdueReviews ?? 0) > 0 ? 'text-warn' : 'text-ink'}`}>
-                  {overdueReviews ?? 0}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[11.5px] text-muted">Requests in flight</dt>
-                <dd className="mt-1 text-[17px] font-semibold leading-none tabular text-ink">{pendingOrg ?? 0}</dd>
-              </div>
-              <div className="col-span-2 sm:col-span-3">
-                <dt className="text-[11.5px] text-muted">Audit chain</dt>
-                <dd className="mt-1 flex items-center gap-1.5 text-[12.5px] font-medium">
-                  {integrity ? (
-                    integrity.isValid ? (
-                      <>
-                        <ShieldCheck className="h-3.5 w-3.5 text-ok" aria-hidden="true" />
-                        <span className="text-ok">Verified across {integrity.totalRecords} records</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShieldAlert className="h-3.5 w-3.5 text-danger" aria-hidden="true" />
-                        <span className="text-danger">Integrity violation detected</span>
-                      </>
-                    )
-                  ) : (
-                    <span className="text-muted">Checking…</span>
-                  )}
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          <div className="px-4 py-3 sm:px-5">
-            <div className="flex items-center justify-between gap-3 pb-2">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-faint">Certification campaigns</p>
-              <Link to="/reviews" className="text-[12px] font-medium text-accent hover:underline">
-                Manage
-              </Link>
-            </div>
-            {!campaigns ? (
-              <MetricSkeleton />
-            ) : campaigns.length === 0 ? (
-              <p className="text-[12.5px] text-muted">
-                No campaign has been launched. Start one to have managers certify the access their reports hold.
-              </p>
-            ) : (
-              <ul className="space-y-2.5">
-                {campaigns.slice(0, 3).map((campaign) => {
-                  const decided = campaign.confirmedItems + campaign.revokedItems;
-                  return (
-                    <li key={campaign.id}>
-                      <div className="flex items-baseline justify-between gap-3">
-                        <p className="truncate text-[12.5px] font-medium text-ink">{campaign.name}</p>
-                        <span
-                          className={`shrink-0 text-[11px] font-medium ${
-                            campaign.isOverdue ? 'text-danger' : campaign.isCompleted ? 'text-ok' : 'text-warn'
-                          }`}
-                        >
-                          {campaign.isCompleted
-                            ? 'Complete'
-                            : campaign.isOverdue
-                              ? `Overdue by ${Math.abs(daysUntil(campaign.dueDate) ?? 0)} d`
-                              : `Due ${formatDate(campaign.dueDate)}`}
-                        </span>
-                      </div>
-                      <div className="mt-1.5 max-w-md">
-                        <ProgressLine
-                          value={decided}
-                          total={campaign.totalItems}
-                          tone={campaign.isOverdue ? 'danger' : campaign.isCompleted ? 'ok' : 'accent'}
-                        />
-                      </div>
-                      <p className="mt-1 text-[11px] text-muted">
-                        {decided} of {campaign.totalItems} decided · {campaign.revokedItems} revoked
-                      </p>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </>
-      )}
-    </Panel>
-  );
-};
-
-const FlaggedList: React.FC<{ flagged: { id: number; requesterName: string; applicationName: string; requestedLevel: string; createdAt: string }[] }> = ({
-  flagged,
-}) => (
-  <Panel
-    title="Separation-of-duties conflicts"
-    hint="A manager approved these; policy says a security admin must clear or reject them."
-    action={
-      <Link to="/applications" className={btnSecondary}>
-        Resolve
-      </Link>
-    }
-    flush
-  >
-    <ul>
-      {flagged.slice(0, 4).map((request) => {
-        const age = aging(request.createdAt);
-        return (
-          <li key={request.id} className="flex items-center gap-3 border-b border-line/70 px-4 py-2.5 last:border-0 sm:px-5">
-            <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-danger" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12.5px] text-ink">
-                <span className="font-medium">{request.requesterName}</span>
-                <span className="mx-1.5 text-line-strong">→</span>
-                {request.applicationName} · {request.requestedLevel}
-              </p>
-            </div>
-            <AgingTag label={age.label} tone={age.tone} />
-          </li>
-        );
-      })}
-    </ul>
-  </Panel>
-);
-
-const RecentAudit: React.FC<{ entries: { id: number; action: string; actorName: string; timestamp: string; entityType: string }[] | undefined }> = ({
-  entries,
-}) => (
-  <Panel
-    title="Recent audit activity"
-    hint="Append-only record of the latest security-relevant actions."
-    action={
-      <Link to="/audit-logs" className={btnSecondary}>
-        Open audit log
-      </Link>
-    }
-    flush
-  >
-    {!entries ? (
-      <div className="px-5 py-4">
-        <ListSkeleton rows={3} label="Loading recent audit activity" />
-      </div>
-    ) : (
-      <ul>
-        {entries.slice(0, 5).map((entry) => (
-          <li key={entry.id} className="flex items-baseline gap-3 border-b border-line/70 px-4 py-2.5 last:border-0 sm:px-5">
-            <span className="mono shrink-0 text-faint">#{entry.id}</span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12.5px] text-ink">{formatAuditAction(entry.action)}</p>
-              <p className="text-[11px] text-muted">
-                {entry.actorName} · {formatRelative(entry.timestamp)}
-              </p>
-            </div>
-          </li>
-        ))}
-      </ul>
-    )}
-  </Panel>
-);
-
-/* ------------------------------------------------------------------- page */
-
+/**
+ * Home is a queue, not a dashboard: the exceptions that need a decision, the
+ * certifications running, the grants about to lapse, and the record of whatever
+ * is selected. One number carries the page.
+ */
 export const DashboardPage: React.FC = () => {
   const { user, hasRole } = useAuth();
   const isAdmin = hasRole('SecurityAdmin');
-  const isManager = hasRole('Manager');
   const isApprover = hasRole('Manager', 'AppOwner');
+  const isReviewer = hasRole('Manager', 'SecurityAdmin');
 
-  const summary = useDashboard();
-  const pending = usePendingApprovals(isApprover);
-  const access = useMyAccess();
-  const reviewItems = useMyReviewItems(isManager || isAdmin);
-  const flagged = useFlaggedRequests(isAdmin);
-  const campaigns = useReviewCampaigns(isAdmin);
-  const audit = useAuditLogs({ pageSize: 6 }, isAdmin);
-  const integrity = useAuditIntegrity(isAdmin);
+  const { data: summary, isLoading } = useDashboard();
+  const { data: flagged } = useFlaggedRequests(isAdmin);
+  const { data: pending } = usePendingApprovals(isApprover);
+  const { data: campaigns } = useReviewCampaigns(isReviewer);
+  const { data: rules } = useSodRules(isAdmin);
+  const { data: integrity } = useAuditIntegrity(isAdmin);
+  const { data: audit } = useAuditLogs({ page: 1, pageSize: 5 }, isAdmin);
+  const { data: myRequests } = useMyRequests({ pageSize: 50 });
 
-  const grants = access.data?.items;
-  const myRequests = useMyRequests({ pageSize: 50 });
-  const inFlight = (myRequests.data?.items ?? []).filter((request) => isInFlight(request.status));
+  const resolve = useResolveSodConflict();
+  const approve = useApproveRequest();
+  const reject = useRejectRequest();
 
-  const myPending = myRequests.data ? inFlight.length : (summary.data?.myPendingRequestsCount ?? 0);
-  const expiringSoon = summary.data?.expiringSoon ?? [];
-  const queue = pending.data?.items ?? [];
+  const [decision, setDecision] = useState<{ item: Item; allow: boolean } | null>(null);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
 
-  const headline = (() => {
-    if (summary.isLoading) return 'Loading your workspace…';
-    if (isAdmin) {
-      const issues = (flagged.data?.length ?? 0) + (summary.data?.overdueReviews ?? 0);
-      return issues > 0
-        ? `${issues} governance ${plural(issues, 'exception')} need a decision, and ${summary.data?.pendingApprovals ?? 0} requests are moving through approval.`
-        : `No governance exceptions are open. ${summary.data?.pendingApprovals ?? 0} requests are moving through approval and the audit chain is intact.`;
+  const openCampaigns = (campaigns ?? []).filter((campaign) => !campaign.isCompleted);
+  const expiring = summary?.expiringSoon ?? [];
+  const conflicts = flagged ?? [];
+  const approvals = pending?.items ?? [];
+  const myInFlight = (myRequests?.items ?? []).filter((request) =>
+    ['PendingManager', 'PendingOwner', 'FlaggedForReview'].includes(request.status),
+  );
+
+  const groups = useMemo(() => {
+    const list: { title: string; items: Item[] }[] = [];
+    if (conflicts.length > 0) {
+      list.push({
+        title: 'Conflicts',
+        items: conflicts.map((request) => ({ key: `conflict-${request.id}`, kind: 'conflict' as const, request })),
+      });
     }
-    if (isApprover) {
-      const overThree = queue.filter((request) => aging(request.createdAt).hours >= 72).length;
-      if (queue.length === 0) return 'Your approval queue is clear. Nothing is waiting on your decision right now.';
-      return `${queue.length} ${plural(queue.length, 'request')} waiting on your decision${overThree > 0 ? `, ${overThree} of them older than three days` : ''}.`;
+    if (approvals.length > 0) {
+      list.push({
+        title: 'Waiting on you',
+        items: approvals.map((request) => ({ key: `approval-${request.id}`, kind: 'approval' as const, request })),
+      });
     }
-    const active = grants?.length ?? 0;
-    const soon = expiringSoon.length;
-    if (active === 0 && myPending === 0) return 'You have no access granted yet. Start with a request and it will route to your manager, then the application owner.';
-    return `${active} ${plural(active, 'application')} you can use today${soon > 0 ? `, ${soon} of them expiring within a week` : ''}${myPending > 0 ? `, and ${myPending} ${plural(myPending, 'request')} in flight` : ''}.`;
-  })();
+    if (openCampaigns.length > 0) {
+      list.push({
+        title: 'Certification',
+        items: openCampaigns.map((campaign) => ({ key: `campaign-${campaign.id}`, kind: 'campaign' as const, campaign })),
+      });
+    }
+    if (expiring.length > 0) {
+      list.push({
+        title: 'Expiring',
+        items: expiring.map((grant) => ({ key: `expiring-${grant.id}`, kind: 'expiring' as const, grant })),
+      });
+    }
+    if (list.length === 0 && myInFlight.length > 0) {
+      list.push({
+        title: 'In flight',
+        items: myInFlight.map((request) => ({ key: `request-${request.id}`, kind: 'approval' as const, request })),
+      });
+    }
+    return list;
+  }, [conflicts, approvals, openCampaigns, expiring, myInFlight]);
+
+  const flat = groups.flatMap((group) => group.items);
+  const { index, setIndex } = useListKeys(flat.length, (i) => setIndex(i));
+  const selected = flat[Math.min(index, Math.max(0, flat.length - 1))];
+
+  const inFlight = (summary?.requestsPerApp ?? []).reduce((total, row) => total + row.pending, 0);
+  const exceptions = conflicts.length + (summary?.overdueReviews ?? 0);
+  const chain = integrity?.isValid ? integrity.totalRecords : null;
+
+  const ruleFor = (request: FlaggedRequest): SodRule | undefined =>
+    (rules ?? []).find(
+      (rule) =>
+        rule.isActive &&
+        ((rule.firstApplicationId === request.applicationId && rule.firstLevel === request.requestedLevel) ||
+          (rule.secondApplicationId === request.applicationId && rule.secondLevel === request.requestedLevel)),
+    );
+
+  const submitDecision = async () => {
+    if (!decision) return;
+    setError('');
+    try {
+      if (decision.item.kind === 'conflict') {
+        await resolve.mutateAsync({ id: decision.item.request.id, allow: decision.allow, note });
+      } else if (decision.item.kind === 'approval') {
+        if (decision.allow) await approve.mutateAsync({ id: decision.item.request.id, note });
+        else await reject.mutateAsync({ id: decision.item.request.id, reason: note || 'Rejected without a note.' });
+      }
+      setDecision(null);
+      setNote('');
+    } catch (failure) {
+      const message = (failure as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setError(message ?? 'The decision did not go through. Try again.');
+    }
+  };
+
+  if (isLoading || !summary) {
+    return (
+      <div className={s.page}>
+        <Skeleton lines={6} />
+      </div>
+    );
+  }
+
+  const firstName = user?.fullName?.split(' ')[0] ?? '';
 
   return (
-    <div className="space-y-6">
-      <HomeHeader headline={headline} name={user?.fullName ?? ''} />
+    <div className={s.page}>
+      <PageHead
+        docket={[formatLongDate(new Date()), user?.roles.includes('SecurityAdmin') ? 'Security admin' : 'Employee']}
+        title={`${greeting()}, ${firstName}`}
+        standfirst={
+          isAdmin
+            ? `${exceptions} governance ${exceptions === 1 ? 'exception needs' : 'exceptions need'} a decision, and ${inFlight} ${
+                inFlight === 1 ? 'request is' : 'requests are'
+              } moving through approval.`
+            : `${myInFlight.length} ${myInFlight.length === 1 ? 'request is' : 'requests are'} in flight, and ${expiring.length} ${
+                expiring.length === 1 ? 'grant expires' : 'grants expire'
+              } within the week.`
+        }
+        aside={
+          isApprover ? (
+            <>
+              <b>{summary.pendingApprovals} waiting on you</b>
+              <span>median {Math.round(summary.approvalTimes[1]?.avgHours ?? 0)} h at the owner</span>
+            </>
+          ) : undefined
+        }
+      />
 
-      {isAdmin && (
-        <>
-          <AdminPosture
-            flagged={flagged.data?.length}
-            flaggedLoading={flagged.isLoading}
-            overdueReviews={summary.data?.overdueReviews}
-            pendingOrg={summary.data?.pendingApprovals}
-            campaigns={campaigns.data}
-            integrity={integrity.data}
-          />
-          <div className="grid gap-4 lg:grid-cols-2">
-            {flagged.data && flagged.data.length > 0 ? (
-              <FlaggedList flagged={flagged.data} />
-            ) : (
-              <Panel title="Separation-of-duties conflicts" hint="Requests held because a policy rule matched.">
-                {flagged.isLoading ? (
-                  <ListSkeleton rows={2} label="Loading flagged conflicts" />
-                ) : (
-                  <EmptyState
-                    icon={ShieldCheck}
-                    tone="ok"
-                    compact
-                    title="No conflicts are open"
-                    description="Every request that matched a separation-of-duties rule has been resolved."
-                  />
-                )}
-              </Panel>
-            )}
-            <RecentAudit entries={audit.data?.items} />
-          </div>
-        </>
-      )}
+      <div className={s.inline} style={{ gap: 'var(--s5)', padding: 'var(--s4) 0', flexWrap: 'wrap' }} data-testid="scope-line">
+        <ScopeFigure label="Open exceptions" value={exceptions} />
+        {isAdmin && <ScopeFigure label="SoD conflicts" value={conflicts.length} tone={conflicts.length ? 'alert' : undefined} />}
+        {isReviewer && <ScopeFigure label="Overdue campaigns" value={summary.overdueReviews} tone={summary.overdueReviews ? 'warn' : undefined} />}
+        <ScopeFigure label="Requests in flight" value={inFlight} />
+        {!isAdmin && <ScopeFigure label="My active access" value={summary.myActiveAccessCount} />}
+        <span className={s.spacer} />
+        {chain !== null ? (
+          <span className={s.inline} style={{ gap: 'var(--s2)' }} data-testid="chain-status">
+            <span className={s.ok} style={{ fontSize: 'var(--fs-small)' }}>
+              Chain intact
+            </span>
+            <span className={s.mono}>{chain}</span>
+          </span>
+        ) : null}
+      </div>
 
-      {isApprover && (
-        <div className={`grid items-start gap-4 ${isManager ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]' : ''}`}>
-          <ApproverSurface
-            pending={pending.data?.items}
-            isLoading={pending.isLoading}
-            isError={pending.isError}
-            onRetry={() => void pending.refetch()}
-            reviewItems={reviewItems.data}
-            isManager={isManager}
-          />
-          {isManager && (
-            <div className="space-y-4">
-              <Panel title="Your grants expiring" hint="Approved access of yours that ends within seven days." flush>
-                {summary.isLoading ? (
-                  <div className="px-5 py-4">
-                    <ListSkeleton rows={2} label="Loading expiring access" />
-                  </div>
-                ) : expiringSoon.length === 0 ? (
-                  <EmptyState
-                    icon={Clock}
-                    compact
-                    title="Nothing of yours expires this week"
-                    description="None of your approved grants reaches its expiry date in the next seven days."
-                  />
-                ) : (
-                  <ul>
-                    {expiringSoon.slice(0, 4).map((grant) => {
-                      const days = daysUntil(grant.expiresAt);
-                      return (
-                        <li key={grant.id} className="flex items-center justify-between gap-3 border-b border-line/70 px-4 py-2.5 last:border-0 sm:px-5">
-                          <div className="min-w-0">
-                            <p className="truncate text-[12.5px] font-medium text-ink">{grant.requesterName}</p>
-                            <p className="truncate text-[11.5px] text-muted">
-                              {grant.applicationName} · {grant.level}
-                            </p>
-                          </div>
-                          <span className={`shrink-0 text-[11.5px] font-medium ${(days ?? 0) <= 2 ? 'text-danger' : 'text-warn'}`}>
-                            {expiryLabel(days)}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </Panel>
-            </div>
+      <div className={s.split}>
+        <div className={s.splitList}>
+          {groups.length === 0 && (
+            <Empty title="Nothing is waiting." action={<Link className={s.sectionAction} to="/requests/new">Request access</Link>}>
+              No exception, approval or expiry needs you today. The audit chain is the record of that.
+            </Empty>
           )}
+
+          {groups.map((group) => (
+            <section key={group.title} className={s.section} aria-labelledby={`group-${group.title}`}>
+              <SectionHead
+                title={group.title}
+                count={group.items.length}
+                action={
+                  group.title === 'Certification' ? (
+                    <Link className={s.sectionAction} to="/reviews">
+                      Manage campaigns
+                    </Link>
+                  ) : group.title === 'Expiring' ? (
+                    <Link className={s.sectionAction} to="/my-access">
+                      All grants
+                    </Link>
+                  ) : group.title === 'Conflicts' ? (
+                    <Link className={s.sectionAction} to="/audit-logs">
+                      Audit log
+                    </Link>
+                  ) : undefined
+                }
+              />
+              <div className={s.list} id={`group-${group.title}`}>
+                {group.items.map((item) => {
+                  const position = flat.findIndex((entry) => entry.key === item.key);
+                  return (
+                    <HomeRow
+                      key={item.key}
+                      item={item}
+                      selected={item.key === selected?.key}
+                      onSelect={() => setIndex(position)}
+                      onOpen={() => setIndex(position)}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </div>
-      )}
 
-      {!isAdmin && (!isApprover || (grants?.length ?? 0) > 0 || inFlight.length > 0) && (
-        <RequesterSurface
-          grants={grants}
-          grantsLoading={access.isLoading}
-          inFlight={inFlight}
-          inFlightLoading={myRequests.isLoading}
-          expiringSoon={expiringSoon}
-        />
-      )}
+        <aside className={s.splitPanel}>
+          <RecordPanel
+            item={selected}
+            chain={(audit?.items ?? []).slice(0, 5)}
+            chainTotal={chain}
+            rule={selected?.kind === 'conflict' ? ruleFor(selected.request) : undefined}
+            others={conflicts.filter((request) => selected?.kind === 'conflict' && request.id !== selected.request.id)}
+            onDecide={(allow) => {
+              if (!selected) return;
+              setNote('');
+              setError('');
+              setDecision({ item: selected, allow });
+            }}
+            onSelectOther={(id) => {
+              const position = flat.findIndex((entry) => entry.key === `conflict-${id}`);
+              if (position >= 0) setIndex(position);
+            }}
+          />
+        </aside>
+      </div>
 
-      {isAdmin && (
-        <Panel title="Access expiring across the organisation" hint="Every approved grant that ends within seven days." flush>
-          {summary.isLoading ? (
-            <TableSkeleton columns={4} rows={3} label="Loading expiring access" />
-          ) : expiringSoon.length === 0 ? (
-            <EmptyState
-              icon={Clock}
-              compact
-              title="No grants expire this week"
-              description="Expiry dates are set when a request is approved. Nothing reaches its end date in the next seven days."
-            />
-          ) : (
-            <div className="scroll-x">
-              <table className={tableClass}>
-                <thead>
-                  <tr>
-                    <th scope="col" className={thClass}>Person</th>
-                    <th scope="col" className={thClass}>Application</th>
-                    <th scope="col" className={thClass}>Level</th>
-                    <th scope="col" className={`${thClass} text-right`}>Expires</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {expiringSoon.map((grant) => {
-                    const days = daysUntil(grant.expiresAt);
-                    return (
-                      <tr key={grant.id} className={trInteractive}>
-                        <td className={`${tdClass} font-medium text-ink`}>{grant.requesterName}</td>
-                        <td className={`${tdClass} text-ink-soft`}>{grant.applicationName}</td>
-                        <td className={`${tdClass} text-muted`}>{grant.level}</td>
-                        <td className={`${tdClass} text-right`}>
-                          <span className={`text-[12px] font-medium ${(days ?? 0) <= 2 ? 'text-danger' : 'text-warn'}`}>
-                            {expiryLabel(days)}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
-      )}
+      <Dialog
+        open={decision !== null}
+        onClose={() => setDecision(null)}
+        title={
+          decision?.item.kind === 'conflict'
+            ? decision.allow
+              ? 'Clear the conflict'
+              : 'Reject the request'
+            : decision?.allow
+              ? 'Approve request'
+              : 'Reject request'
+        }
+        eyebrow={decision?.allow ? 'Recorded against your name' : 'The requester is told why'}
+        testId="decision-dialog"
+        actions={
+          <>
+            <button type="button" className={s.btn} onClick={() => setDecision(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`${s.btn} ${decision?.allow ? s.btnPrimary : s.btnDanger}`}
+              onClick={submitDecision}
+              disabled={resolve.isPending || approve.isPending || reject.isPending}
+              data-testid="confirm-decision"
+            >
+              {resolve.isPending || approve.isPending || reject.isPending
+                ? 'Committing…'
+                : decision?.allow
+                  ? 'Commit decision'
+                  : 'Reject'}
+            </button>
+          </>
+        }
+      >
+        <p>
+          {decision?.allow
+            ? 'The decision is written to the audit chain with your name, the reason you give, and the rule it clears.'
+            : 'A rejection closes the request and writes the reason you give to the audit chain.'}
+        </p>
+        <label className={s.field}>
+          <span className={s.label}>{decision?.allow ? 'Reason (optional)' : 'Reason (required)'}</span>
+          <textarea
+            className={s.textarea}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder={decision?.allow ? 'Why this exception is acceptable.' : 'Why this access cannot be granted.'}
+            data-testid="decision-note"
+          />
+        </label>
+        {error && <p className={s.error}>{error}</p>}
+      </Dialog>
+    </div>
+  );
+};
+
+const ScopeFigure: React.FC<{ label: string; value: number; tone?: 'alert' | 'warn' }> = ({ label, value, tone }) => (
+  <span className={s.inline} style={{ gap: 8 }}>
+    <span
+      className={s.mono}
+      style={{
+        fontSize: 15,
+        color: tone === 'alert' ? 'var(--conflict)' : tone === 'warn' ? 'var(--expiring)' : 'var(--ink)',
+      }}
+    >
+      {value}
+    </span>
+    <span className={s.labelText}>{label}</span>
+  </span>
+);
+
+/* ------------------------------------------------------------------ rows */
+
+const HomeRow: React.FC<{ item: Item; selected: boolean; onSelect: () => void; onOpen: () => void }> = ({
+  item,
+  selected,
+  onSelect,
+  onOpen,
+}) => {
+  const common = {
+    className: `${s.row} ${selected ? s.rowSelected : ''}`,
+    onClick: onSelect,
+    onFocus: onSelect,
+    'aria-current': selected ? ('true' as const) : undefined,
+    type: 'button' as const,
+  };
+
+  if (item.kind === 'conflict') {
+    const age = aging(item.request.createdAt);
+    return (
+      <button {...common} data-testid={`row-conflict-${item.request.id}`}>
+        <span className={s.gut} aria-hidden="true">
+          {selected ? '▸' : ''}
+        </span>
+        <span className={s.rowMain}>
+          <span className={s.rowName}>
+            <b>{item.request.requesterName}</b>
+            <i>
+              {item.request.applicationName} · {item.request.requestedLevel}
+            </i>
+          </span>
+          <span className={s.rowSub}>Separation of duties · manager approved · a security admin must decide</span>
+        </span>
+        <span className={s.rowMeta}>{age.hours < 48 ? `${Math.round(age.hours)} h` : `${Math.floor(age.hours / 24)} d`} in queue</span>
+        <span className={`${s.rowFig} ${age.tone === 'stale' || age.tone === 'slow' ? s.rowFigAlert : ''}`}>{item.request.durationDays} d term</span>
+        <span className={s.rowKey}>⏎</span>
+      </button>
+    );
+  }
+
+  if (item.kind === 'approval') {
+    return (
+      <button {...common} data-testid={`row-approval-${item.request.id}`} onClick={onOpen}>
+        <span className={s.gut} aria-hidden="true">
+          {selected ? '▸' : ''}
+        </span>
+        <span className={s.rowMain}>
+          <span className={s.rowName}>
+            <b>{item.request.requesterName}</b>
+            <i>
+              {item.request.applicationName} · {item.request.requestedLevel}
+            </i>
+          </span>
+          <span className={s.rowSub}>{item.request.justification}</span>
+        </span>
+        <span className={s.rowMeta}>{aging(item.request.createdAt).label}</span>
+        <span className={s.rowFig}>{item.request.durationDays} d</span>
+        <span className={s.rowKey}>⏎</span>
+      </button>
+    );
+  }
+
+  if (item.kind === 'campaign') {
+    const decided = item.campaign.totalItems - item.campaign.pendingItems;
+    return (
+      <button {...common} data-testid={`row-campaign-${item.campaign.id}`}>
+        <span className={s.gut} aria-hidden="true">
+          {selected ? '▸' : ''}
+        </span>
+        <span className={s.rowMain}>
+          <span className={s.rowName}>
+            <b>{item.campaign.name}</b>
+            <i>{item.campaign.isOverdue ? `overdue ${Math.abs(daysUntil(item.campaign.dueDate) ?? 0)} d` : `due ${formatDate(item.campaign.dueDate)}`}</i>
+          </span>
+          <span className={s.rowSub}>
+            {decided} of {item.campaign.totalItems} decided · {item.campaign.revokedItems} revoked
+          </span>
+        </span>
+        <span className={s.rowMeta}>
+          <Meter
+            value={decided}
+            total={item.campaign.totalItems}
+            tone={item.campaign.isOverdue ? 'alert' : decided === item.campaign.totalItems ? 'ok' : 'neutral'}
+          />
+        </span>
+        <span className={`${s.rowFig} ${item.campaign.isOverdue ? s.rowFigWarn : ''}`}>
+          {decided}/{item.campaign.totalItems}
+        </span>
+        <span className={s.rowKey}>⏎</span>
+      </button>
+    );
+  }
+
+  const days = daysUntil(item.grant.expiresAt);
+  return (
+    <button {...common} data-testid={`row-expiring-${item.grant.id}`}>
+      <span className={s.gut} aria-hidden="true">
+        {selected ? '▸' : ''}
+      </span>
+      <span className={s.rowMain}>
+        <span className={s.rowName}>
+          <b>{item.grant.requesterName}</b>
+          <i>
+            {item.grant.applicationName} · {item.grant.level}
+          </i>
+        </span>
+        <span className={s.rowSub}>Expires {formatDate(item.grant.expiresAt)}</span>
+      </span>
+      <span className={s.rowMeta} aria-hidden="true" />
+      <span className={`${s.rowFig} ${days !== null && days <= 3 ? s.rowFigWarn : ''}`}>{leftLabel(days)}</span>
+      <span className={s.rowKey}>⏎</span>
+    </button>
+  );
+};
+
+/* ----------------------------------------------------------------- panel */
+
+const RecordPanel: React.FC<{
+  item?: Item;
+  chain: { id: number; sequenceNumber: number; action: string; timestamp: string }[];
+  chainTotal: number | null;
+  rule?: SodRule;
+  others: FlaggedRequest[];
+  onDecide: (allow: boolean) => void;
+  onSelectOther: (id: number) => void;
+}> = ({ item, chain, chainTotal, rule, others, onDecide, onSelectOther }) => {
+  if (!item) {
+    return (
+      <div className={s.panel}>
+        <p className={s.labelText}>Record</p>
+        <p className={s.panelBody} style={{ marginTop: 'var(--s3)' }}>
+          Select a row to read the record behind it.
+        </p>
+      </div>
+    );
+  }
+
+  if (item.kind === 'conflict') {
+    const request = item.request;
+    return (
+      <div className={s.panel} data-testid="record-panel">
+        <p className={s.panelEyebrow}>
+          <span className={`${s.dot} ${s.dotLive}`} aria-hidden="true" />
+          SoD conflict · open
+        </p>
+        <h2 className={s.panelTitle}>{request.requesterName}</h2>
+        <p className={s.panelSub}>
+          {request.applicationName} · {request.requestedLevel} · {aging(request.createdAt).label}
+        </p>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Request path</p>
+        <div className={s.pathList}>
+          <div className={`${s.pathItem} ${s.pathDone}`}>
+            <span className={s.pathDot} />
+            <span>Submitted</span>
+            <span className={s.pathTime}>{formatRelative(request.createdAt)}</span>
+          </div>
+          <div className={`${s.pathItem} ${s.pathDone}`}>
+            <span className={s.pathDot} />
+            <span>Manager approved</span>
+            <span className={s.pathTime}>{formatRelative(request.createdAt)}</span>
+          </div>
+          <div className={`${s.pathItem} ${s.pathNow}`}>
+            <span className={s.pathDot} />
+            <span>Held for SoD review</span>
+            <span className={s.pathTime}>now</span>
+          </div>
+        </div>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Why this is here</p>
+        <p className={s.panelBody}>
+          A manager approved it. <em>Policy says a security admin must clear or reject it</em>, because the level completes a
+          combination the rule set forbids.
+        </p>
+        {rule && (
+          <div style={{ marginTop: 'var(--s3)' }}>
+            <p className={s.panelBody}>
+              {rule.firstApplicationName} · {rule.firstLevel} <span className={s.faint}>against</span> {rule.secondApplicationName} ·{' '}
+              {rule.secondLevel}
+            </p>
+            <p className={s.hint} style={{ marginTop: 4 }}>
+              {rule.description}
+            </p>
+          </div>
+        )}
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Decision</p>
+        <div className={s.actions}>
+          <button type="button" className={`${s.btn} ${s.btnPrimary}`} onClick={() => onDecide(true)} data-testid="decision-allow">
+            Clear the exception
+            <span className={s.btnKey}>⌘⏎</span>
+          </button>
+          <button type="button" className={`${s.btn} ${s.btnDanger}`} onClick={() => onDecide(false)} data-testid="decision-deny">
+            Reject the request
+          </button>
+        </div>
+
+        {others.length > 0 && (
+          <>
+            <div className={s.panelRule} />
+            <p className={s.panelLabel}>
+              Also open <span>{others.length}</span>
+            </p>
+            {others.map((other) => (
+              <button
+                key={other.id}
+                type="button"
+                className={`${s.btn} ${s.btnQuiet} ${s.btnSmall}`}
+                style={{ width: '100%', justifyContent: 'space-between' }}
+                onClick={() => onSelectOther(other.id)}
+              >
+                <span>
+                  {other.requesterName} · {other.applicationName}
+                </span>
+                <span className={s.mono}>{aging(other.createdAt).label}</span>
+              </button>
+            ))}
+          </>
+        )}
+
+        <div className={s.panelFoot} data-testid="chain-foot">
+          <p className={s.panelLabel}>
+            Chain <b style={{ color: 'var(--verified)' }}>{chainTotal !== null ? `sealed · ${chainTotal}` : 'unverified'}</b>
+          </p>
+          <ChainRows entries={chain as never} limit={3} />
+          <div className={s.panelSeal}>
+            <span>Hash chain</span>
+            <Seal records={chainTotal ?? 0} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (item.kind === 'approval') {
+    const request = item.request;
+    return (
+      <div className={s.panel} data-testid="record-panel">
+        <p className={`${s.panelEyebrow} ${s.panelEyebrowQuiet}`}>
+          <span className={s.dot} aria-hidden="true" />
+          {request.status === 'FlaggedForReview' ? 'Conflict · open' : 'Approval · waiting on you'}
+        </p>
+        <h2 className={s.panelTitle}>{request.requesterName}</h2>
+        <p className={s.panelSub}>
+          {request.applicationName} · {request.requestedLevel} · {request.durationDays} d
+        </p>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Justification</p>
+        <p className={s.panelBody}>{request.justification}</p>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Request path</p>
+        <div className={s.pathList}>
+          <div className={`${s.pathItem} ${s.pathDone}`}>
+            <span className={s.pathDot} />
+            <span>Submitted</span>
+            <span className={s.pathTime}>{formatRelative(request.createdAt)}</span>
+          </div>
+          <div className={`${s.pathItem} ${request.managerDecisionAt ? s.pathDone : s.pathNow}`}>
+            <span className={s.pathDot} />
+            <span>Manager decision</span>
+            <span className={s.pathTime}>{request.managerDecisionAt ? formatRelative(request.managerDecisionAt) : 'waiting'}</span>
+          </div>
+          <div className={`${s.pathItem} ${request.ownerDecisionAt ? s.pathDone : s.pathNow}`}>
+            <span className={s.pathDot} />
+            <span>Owner decision</span>
+            <span className={s.pathTime}>{request.ownerDecisionAt ? formatRelative(request.ownerDecisionAt) : 'now'}</span>
+          </div>
+        </div>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Decision</p>
+        <div className={s.actions}>
+          <button type="button" className={`${s.btn} ${s.btnPrimary}`} onClick={() => onDecide(true)} data-testid="decision-allow">
+            Approve
+          </button>
+          <button type="button" className={`${s.btn} ${s.btnDanger}`} onClick={() => onDecide(false)} data-testid="decision-deny">
+            Reject
+          </button>
+        </div>
+
+        <div className={s.panelFoot}>
+          <p className={s.panelLabel}>
+            Chain <b style={{ color: 'var(--verified)' }}>{chainTotal !== null ? `sealed · ${chainTotal}` : 'unverified'}</b>
+          </p>
+          <ChainRows entries={chain as never} limit={5} />
+        </div>
+      </div>
+    );
+  }
+
+  if (item.kind === 'campaign') {
+    const campaign = item.campaign;
+    const decided = campaign.totalItems - campaign.pendingItems;
+    return (
+      <div className={s.panel} data-testid="record-panel">
+        <p className={`${s.panelEyebrow} ${campaign.isOverdue ? '' : s.panelEyebrowQuiet}`}>
+          <span className={s.dot} aria-hidden="true" />
+          Certification · {campaign.isOverdue ? 'overdue' : 'open'}
+        </p>
+        <h2 className={s.panelTitle}>{campaign.name}</h2>
+        <p className={s.panelSub}>
+          {campaign.initiatedByName} · due {formatDate(campaign.dueDate)}
+        </p>
+
+        <div className={s.panelRule} />
+        <p className={s.panelLabel}>Progress</p>
+        <Meter value={decided} total={campaign.totalItems} tone={campaign.isOverdue ? 'alert' : 'ok'} />
+        <div style={{ marginTop: 'var(--s3)' }}>
+          <Kv
+            rows={[
+              ['Decided', `${decided} of ${campaign.totalItems}`],
+              ['Confirmed', String(campaign.confirmedItems)],
+              ['Revoked', String(campaign.revokedItems)],
+              ['Left', String(campaign.pendingItems)],
+            ]}
+          />
+        </div>
+
+        <div className={s.panelRule} />
+        <p className={s.panelBody}>
+          A revocation expires the underlying grant immediately and writes a record to the chain.
+        </p>
+
+        <div className={s.panelFoot}>
+          <Link className={`${s.btn} ${s.btnPrimary}`} to="/reviews">
+            Open the review queue
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const days = daysUntil(item.grant.expiresAt);
+  return (
+    <div className={s.panel} data-testid="record-panel">
+      <p className={`${s.panelEyebrow} ${days !== null && days <= 2 ? '' : s.panelEyebrowQuiet}`}>
+        <span className={s.dot} aria-hidden="true" />
+        Grant · expiring
+      </p>
+      <h2 className={s.panelTitle}>{item.grant.requesterName}</h2>
+      <p className={s.panelSub}>
+        {item.grant.applicationName} · {item.grant.level}
+      </p>
+
+      <div className={s.panelRule} />
+      <p className={s.panelLabel}>Expiry</p>
+      <Kv
+        rows={[
+          ['Expires', formatDate(item.grant.expiresAt)],
+          ['In', expiryLabel(days)],
+          ['Grant', `#${item.grant.id}`],
+        ]}
+      />
+
+      <div className={s.panelRule} />
+      <p className={s.panelBody}>
+        Every grant carries the date it ends. When it lapses the access is withdrawn and the record stays.
+      </p>
+
+      <div className={s.panelFoot}>
+        <div className={s.actions}>
+          <Link className={s.btn} to="/my-access">
+            My access
+          </Link>
+          <Badge tone={days !== null && days <= 3 ? 'warn' : 'neutral'}>{expiryLabel(days)}</Badge>
+        </div>
+      </div>
     </div>
   );
 };

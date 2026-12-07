@@ -1,0 +1,94 @@
+/*
+ * AccessDesk design tokens.
+ *
+ * One file, one source of truth. Every value a screen uses comes from here, and
+ * nothing here is invented per screen: if a colour, size or duration is not on
+ * this page it does not belong in the product.
+ *
+ * The system is a console, not a dashboard: near-black ground, hairline rules,
+ * one accent per meaning, and type that carries the hierarchy. There are no
+ * cards, no shadows, no rounded panels, no gradients and no decorative icons.
+ */
+
+:root {
+  /* ---------------------------------------------------------------- colour
+   * Six surfaces and four inks. The accent set is rationed by meaning:
+   * verified/active, conflict, expiring. Nothing else gets a colour.
+   */
+  --ground: #080b0c;        /* the page itself */
+  --surface: #0b0f11;       /* the record panel, dialogs */
+  --raise: #101619;         /* a row under the pointer, an input */
+  --raise-2: #151d21;       /* a selected row */
+  --rule: #1a2326;          /* every hairline */
+  --rule-strong: #26343a;   /* a rule that separates, not divides */
+
+  --ink: #e7edeb;           /* primary text */
+  --muted: #93a29d;         /* secondary text, metadata */
+  --faint: #61706b;         /* labels, units, timestamps */
+  --ink-inverse: #080b0c;   /* text on an accent fill */
+
+  --verified: #57e0b0;      /* the chain is intact, access is live */
+  --conflict: #ff6152;      /* separation of duties, rejection, breach */
+  --expiring: #e9b34e;      /* a grant or a campaign running out */
+
+  --verified-dim: rgba(87, 224, 176, 0.14);
+  --conflict-dim: rgba(255, 97, 82, 0.13);
+  --expiring-dim: rgba(233, 179, 78, 0.14);
+
+  /* ----------------------------------------------------------------- type
+   * Instrument Sans for language, Martian Mono for data. Six steps, each with
+   * a job: micro labels, keys, small print, body, row, title, display.
+   */
+  --font-ui: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-data: 'Martian Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --fs-micro: 8.5px;   /* uppercase labels, column heads */
+  --fs-key: 10px;      /* key hints, units, timestamps */
+  --fs-small: 11.5px;  /* marginalia, hints, secondary rows */
+  --fs-body: 12.5px;   /* running text, form fields */
+  --fs-row: 14px;      /* a row's name, a panel's title */
+  --fs-title: 19px;    /* page title, record name */
+  --fs-display: 26px;  /* one per page: the greeting or the number that matters */
+
+  --lh-tight: 1.15;
+  --lh-snug: 1.35;
+  --lh-body: 1.6;
+
+  --track-label: 0.18em;  /* micro labels only */
+  --track-tight: -0.015em;
+
+  /* -------------------------------------------------------------- spacing
+   * A 4px grid. Seven steps is enough for every gap in the product.
+   */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --gutter: 32px;         /* the page margin, left and right */
+  --bar-h: 52px;          /* the command bar */
+  --nav-h: 34px;          /* the scope rail under it */
+  --hint-h: 30px;         /* the key hint row */
+  --measure: 62ch;        /* running text never runs wider than this */
+
+  --radius: 2px;          /* chips and inputs only; panels are square */
+
+  /* --------------------------------------------------------------- motion
+   * Three durations, two curves. Everything that moves is either arriving,
+   * committing, or moving focus.
+   */
+  --t-fast: 110ms;        /* hover, focus */
+  --t-mid: 180ms;         /* a row arriving, a panel swapping */
+  --t-slow: 420ms;        /* the seal, a rule drawing itself */
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --ease-seal: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* ---------------------------------------------------------------- focus
+   * One ring, everywhere, never removed.
+   */
+  --focus-ring: 2px solid var(--verified);
+  --focus-offset: 2px;
+}
