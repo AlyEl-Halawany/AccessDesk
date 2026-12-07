@@ -14,8 +14,10 @@ using AccessDesk.Api.Authorization;
 using AccessDesk.Api.Middleware;
 using AccessDesk.Api.RateLimiting;
 using AccessDesk.Application;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Infrastructure;
 using AccessDesk.Infrastructure.BackgroundServices;
+using AccessDesk.Infrastructure.Observability;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Services;
 
@@ -25,12 +27,25 @@ using IPNetwork = System.Net.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Structured logging with CorrelationId enrichment
-builder.Host.UseSerilog((context, config) =>
+// Structured logging with a redaction layer in front of the sinks and a correlation id on
+// every record. The id is pushed by the request middleware and read from the ambient scope by
+// the enricher, so a record written by a background worker carries the id of the work it is
+// doing rather than "system".
+builder.Host.UseSerilog((context, services, config) =>
+{
+    // The sinks are built here instead of through WriteTo in configuration because they are
+    // wrapped: every record passes SensitiveDataRedactor before it reaches console or file, and
+    // that is the one place a call site cannot bypass.
+    var sinks = new LoggerConfiguration()
+        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{CorrelationId}] {Message:lj}{NewLine}{Exception}")
+        .WriteTo.File("logs/accessdesk-.log", rollingInterval: RollingInterval.Day)
+        .CreateLogger();
+
     config.ReadFrom.Configuration(context.Configuration)
         .Enrich.FromLogContext()
-        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{CorrelationId}] {Message:lj}{NewLine}{Exception}")
-        .WriteTo.File("logs/accessdesk-.log", rollingInterval: RollingInterval.Day));
+        .Enrich.With(new CorrelationIdEnricher(services.GetRequiredService<ICorrelationContext>()))
+        .WriteTo.Sink(new RedactingSink(sinks));
+});
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);

@@ -55,7 +55,14 @@ public readonly record struct AccessTokenState(
 /// <summary>Provides the correlation ID for the active request or background job.</summary>
 public interface ICorrelationContext
 {
+    /// <summary>The id of the work in flight, or <c>system</c> outside any scope.</summary>
     string CorrelationId { get; }
+
+    /// <summary>
+    /// The id of the work in flight, or null when there is none. Logging uses this so a record
+    /// written outside a request is not stamped with a made-up id.
+    /// </summary>
+    string? CorrelationIdOrNull { get; }
 }
 
 /// <summary>
