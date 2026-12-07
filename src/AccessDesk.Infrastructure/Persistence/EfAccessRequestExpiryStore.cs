@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using AccessDesk.Domain.Entities;
-using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Interfaces;
 
 namespace AccessDesk.Infrastructure.Persistence;
@@ -9,9 +8,10 @@ namespace AccessDesk.Infrastructure.Persistence;
 /// Relational implementation of the expiry claim.
 /// <para>
 /// The claim is a conditional UPDATE per candidate row: it only succeeds while the grant is
-/// still approved and no live claim holds it. Two instances that read the same candidate list
-/// therefore cannot both claim a grant; the loser's UPDATE matches no rows and it moves on.
-/// The lease bounds the damage if a worker dies mid-item.
+/// still approved and no live claim holds it, and the row version makes the save itself the
+/// compare-and-set. Two instances that read the same candidate list therefore cannot both
+/// claim a grant; the loser's UPDATE matches no rows, its save throws, and it moves on. The
+/// lease bounds the damage if a worker dies mid-item.
 /// </para>
 /// Written against <see cref="DbContext"/> so the same code runs against a real relational
 /// engine in tests.
@@ -32,27 +32,40 @@ public sealed class EfAccessRequestExpiryStore : IAccessRequestExpiryStore
         if (lease <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(lease), lease, "The claim must be positive.");
 
-        var claimedUntil = now.Add(lease);
+        var request = await Requests.FirstOrDefaultAsync(r => r.Id == requestId, ct);
+        if (request is null || !request.TryClaimForExpiry(workerId, now, now.Add(lease)))
+            return false;
 
-        var rows = await Requests
-            .Where(r => r.Id == requestId
-                        && r.Status == RequestStatus.Approved
-                        && (r.ExpiryClaimedUntil == null || r.ExpiryClaimedUntil <= now))
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(r => r.ExpiryClaimedBy, workerId)
-                .SetProperty(r => r.ExpiryClaimedUntil, claimedUntil), ct);
-
-        // Zero rows means the grant was expired, cancelled or claimed between the read and
-        // this update.
-        return rows == 1;
+        try
+        {
+            // One conditional update at the database: WHERE Id = @id AND RowVersion = @version.
+            // A worker that read the same row loses here and skips the grant.
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            _db.Entry(request).State = EntityState.Detached;
+            return false;
+        }
     }
 
     public async Task ReleaseAsync(int requestId, string workerId, CancellationToken ct = default)
     {
-        await Requests
-            .Where(r => r.Id == requestId && r.ExpiryClaimedBy == workerId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(r => r.ExpiryClaimedBy, (string?)null)
-                .SetProperty(r => r.ExpiryClaimedUntil, (DateTime?)null), ct);
+        var request = await Requests.FirstOrDefaultAsync(r => r.Id == requestId, ct);
+        if (request is null || request.ExpiryClaimedBy != workerId)
+            return;
+
+        request.ReleaseExpiryClaim(workerId);
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another worker moved the row. Its claim is not ours to release.
+            _db.Entry(request).State = EntityState.Detached;
+        }
     }
 }
