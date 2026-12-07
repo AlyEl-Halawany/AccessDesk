@@ -186,15 +186,18 @@ guard, so it must never be run concurrently on two instances.
 **T15. Suppressing an audit row by making the write fail.**
 Because the audit row commits in the same transaction as the state change, there is no state in
 which a governance change is durable and its audit record is not. The inverse is possible: block
-the audit path (T9, or Redis being down) and the governance write fails too. The one gap is
-`MfaService.CompleteAsync`, which writes `Security.MfaSucceeded` in a second transaction after the
-session has committed; if that write fails, the user has a working session and no evidence that
-the factor was satisfied.
+the audit path (T9, or Redis being down) and the governance write fails too. A successful MFA
+sign-in behaves the same way: `MfaService.CompleteAsync` hands the `Security.MfaSucceeded` row to
+the session's own save, so a session cannot exist without it. The remaining gap is narrower: a
+failed second-factor attempt writes its own row in its own save, so a failure there loses the
+record of the failed attempt, not of a session.
 
 **T16. Unaudited mutation through recovery paths.**
-The dead-letter replay procedure is a manual `UPDATE OutboxMessages` and leaves no audit row. The
-same is true of any manual SQL repair. Nothing in the system prevents it; the compensating control
-is that these are operator actions under change control, not application behaviour.
+Replaying a dead letter through `POST /api/outbox/dead-letters/{id}/replay` is audited: the reset
+and the `OutboxDeadLetterReplayed` row commit together and name the principal. The manual `UPDATE`
+kept in `docs/RUNBOOK.md` for when the API is down is not audited, and neither is any other manual
+SQL repair. Nothing in the system prevents it; the compensating control is that these are operator
+actions under change control, not application behaviour.
 
 ### Outbox and delivery
 

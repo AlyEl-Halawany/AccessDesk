@@ -1,0 +1,34 @@
+digraph topology {
+  graph [rankdir=LR, splines=polyline, nodesep=0.4, ranksep=0.55, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  browser [label="Browser", shape=box, fillcolor="#ffffff"];
+
+  subgraph cluster_frontend {
+    label="frontend container (nginx, :3000)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    nginx [label="Static SPA bundle\n/api proxied to api:8080\nadds X-Forwarded-For, X-Forwarded-Proto"];
+  }
+
+  subgraph cluster_api {
+    label="api container (ASP.NET Core, :8080)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    api [label="Controllers, policy layer,\nJWT validation, rate limiter,\n/health, /metrics"];
+    workers [label="Hosted services:\nOutboxProcessor (5 s),\nAccessExpiryService (1 h),\nSessionMetricsService (30 s)"];
+  }
+
+  sql   [label="SQL Server 2022\nAccessDeskDb\nrows, audit chain, outbox", fillcolor="#e6ecf5"];
+  redis [label="Redis 7\naudit lock, revocation,\nrate-limit counters", fillcolor="#e6ecf5"];
+  smtp  [label="SMTP relay\n(MailHog in Compose)", fillcolor="#e6ecf5"];
+  prom  [label="Prometheus\nprofile: observability", fillcolor="#e6ecf5"];
+
+  browser -> nginx [label=" HTTPS"];
+  nginx -> api [label=" /api"];
+  api -> sql  [label=" EF Core"];
+  api -> redis[label=" IDistributedStateStore"];
+  workers -> sql;
+  api -> smtp [label=" MailKit", style=dashed];
+  prom -> api [label=" scrapes /metrics", style=dashed];
+
+  note [label="Scale-out rule: two api containers need Redis.\nWithout it each instance keeps its own\nrevocation, rate-limit and chain-lock state\nand readiness reports Degraded.", shape=note, fillcolor="#ffffff", fontsize=10];
+  note -> redis [style=dotted, arrowhead=none];
+}

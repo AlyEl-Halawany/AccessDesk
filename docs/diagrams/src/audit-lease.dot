@@ -1,0 +1,35 @@
+digraph lease {
+  graph [rankdir=TB, splines=polyline, nodesep=0.55, ranksep=0.5, fontname="Helvetica", fontsize=11, pad=0.25];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.15,0.08"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  key [label="accessdesk:audit:chain-lock\nSET NX PX 30000, renewed every 10 s\nreleased by compare-and-delete", fillcolor="#e6ecf5"];
+
+  a1 [label="A: acquire the lease"];
+  a2 [label="A: read the chain head\nmax(SequenceNumber), RecordHash"];
+  a3 [label="A: seal every pending audit row\nseq = head + 1, PreviousHash = head hash"];
+  a4 [label="A: SaveChanges, then COMMIT"];
+  a5 [label="A: release the lease\n(only if the token still matches)"];
+
+  b1 [label="B: acquire, retrying every 15-45 ms\nfor up to 10 s"];
+  b2 [label="B: still held at 10 s\n503, the write is refused", fillcolor="#f6e3e3"];
+  b3 [label="B: lease was free, so B holds it\nand repeats A's steps", fillcolor="#e8f0e8"];
+
+  crash [label="If A dies mid-transaction:\nthe renewal stops, the key expires within 30 s,\nuncommitted rows roll back and no sequence\nnumber is consumed", fillcolor="#e8f0e8"];
+  hung  [label="If A is alive but stuck:\nthe renewal keeps the lease forever", fillcolor="#f6e3e3"];
+
+  backstop [label="Backstop if a lease is ever lost:\nthe unique index on AuditLogs.SequenceNumber\nrejects the second commit", fillcolor="#ffffff"];
+
+  a1 -> a2 -> a3 -> a4 -> a5;
+  a1 -> key [label=" SET NX"];
+  key -> b1 [label=" held"];
+  b1 -> b2 [label=" timeout"];
+  b1 -> b3 [label=" acquired"];
+  crash -> b3 [style=dashed, label=" next writer"];
+  hung -> b2 [style=dashed, label=" every governance write\n waits 10 s, then 503"];
+  a3 -> backstop [style=dotted];
+
+  { rank=same; a1; key; b1; }
+  { rank=same; crash; hung; }
+  { rank=same; b2; b3; }
+}

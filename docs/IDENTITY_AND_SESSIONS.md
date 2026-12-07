@@ -87,6 +87,9 @@ positive signs the user out and is visible and recoverable, while a missed repla
 
 ## Revocation that every instance sees
 
+![Token revocation across two instances](diagrams/revocation.png)
+
+
 Two keys in shared state (`IDistributedStateStore`, Redis in deployment) decide whether an
 access token is still good:
 
@@ -173,3 +176,16 @@ The stub provider is not a tenant. Not proven, and required before a real deploy
 
 Until those are run against a real tenant, treat the external path as *implemented and exercised
 against the protocol*, not as *verified against a vendor*.
+
+## The amended migration, and who has to act
+
+`20261206230442_AddUserSessionsAndRefreshTokenFamilies` was amended in place. As written first, it
+left `RefreshTokens` reachable from `AspNetUsers` by two cascade paths (the direct
+`FK_RefreshTokens_AspNetUsers_UserId` and `AspNetUsers -> UserSessions -> RefreshTokens`), which SQL
+Server refuses, so no fresh database could be built. The file now drops the direct foreign key
+before it creates the session path and re-adds `RefreshTokens.UserId` as `ON DELETE NO ACTION`.
+
+Anyone who applied the earlier version locally keeps a schema SQL Server would not have created, and
+`__EFMigrationsHistory` still holds the row for this migration, so it never runs again. Recreate the
+database: `dotnet ef database drop --force` then `dotnet ef database update`. There is no in-place
+repair, and a database that was never built from this migration is not affected.

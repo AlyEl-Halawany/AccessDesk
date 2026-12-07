@@ -16,3 +16,10 @@ Each `AuditLog` entry receives a monotonic `SequenceNumber`, `PreviousHash` (lin
 ## Alternatives Considered
 1. **Application-only guards (no hash chain):** Cannot detect direct SQL `UPDATE`/`DELETE` tampering.
 2. **External WORM/SIEM sink only:** Stronger against DBAs, but requires external infrastructure unavailable in single-node/Docker setups; best paired with hash chaining in production.
+
+## Later decisions
+
+Two parts of this ADR were changed after it was accepted. The gate is now
+`DistributedAuditChainGate` and the lease is held until the transaction commits, which is
+ADR 0008. The record format is length-prefixed from ADR 0016 on, and records sealed under the
+format described above are verified only up to the first new-format record.

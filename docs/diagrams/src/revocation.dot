@@ -1,0 +1,35 @@
+digraph revocation {
+  graph [rankdir=TB, splines=polyline, nodesep=0.45, ranksep=0.5, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  subgraph cluster_a {
+    label="Instance A: the revocation happens here"; fontsize=10; color="#999999"; style="rounded,dashed";
+    revoke [label="POST /api/auth/revoke-sessions\nor leaver, or reuse detection"];
+    rows   [label="Stage: end every UserSession,\nrevoke refresh tokens,\nraise TokenVersion"];
+    commit [label="Commit the rows"];
+    publish[label="Publish markers after commit:\nauth:token-version:{userId}\nauth:session:{id} = revoked\n(a failed publish is logged, not retried)"];
+    revoke -> rows -> commit -> publish;
+  }
+
+  redis [label="Shared state (Redis), key prefix accessdesk:", fillcolor="#e6ecf5"];
+  sql   [label="SQL Server: TokenVersion,\nDeactivatedAt, UserSessions", fillcolor="#e6ecf5"];
+
+  subgraph cluster_b {
+    label="Instance B: the next request from that user"; fontsize=10; color="#999999"; style="rounded,dashed";
+    req   [label="Any request carrying the JWT\n(15 min lifetime, tv and sid claims)"];
+    check [label="OnTokenValidated: MGET version\nand session marker, one round trip"];
+    deny  [label="401: token revoked\nor session ended", fillcolor="#f6e3e3"];
+    allow [label="Request proceeds", fillcolor="#e8f0e8"];
+    req -> check;
+    check -> deny  [label=" tv below minimum\nor session revoked"];
+    check -> allow [label=" tv at or above minimum\nand session active"];
+  }
+
+  commit  -> sql   [label=" durable"];
+  publish -> redis [label=" after commit"];
+  redis   -> check [label=" hit"];
+  sql     -> check [style=dashed, label=" miss, or store down:\nread the rows"];
+
+  { rank=same; redis; sql; }
+}

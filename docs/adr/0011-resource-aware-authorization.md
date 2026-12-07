@@ -1,4 +1,4 @@
-# ADR 0007: Resource-Aware Authorization
+# ADR 0011: Resource-Aware Authorization
 
 - **Status:** Accepted
 - **Date:** 2026-12-07
