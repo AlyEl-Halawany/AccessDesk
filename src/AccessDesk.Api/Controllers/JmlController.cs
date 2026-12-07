@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using AccessDesk.Api.Authorization;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Outbox;
+using AccessDesk.Application.Provisioning;
 using AccessDesk.Domain.Constants;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Enums;
@@ -31,6 +33,7 @@ public class JmlController : ControllerBase
     private readonly IUnitOfWork _unitOfWork;
     private readonly TokenService _tokens;
     private readonly ICorrelationContext _correlation;
+    private readonly IOutbox _outbox;
 
     public JmlController(
         UserManager<ApplicationUser> userManager,
@@ -39,7 +42,8 @@ public class JmlController : ControllerBase
         INotificationRepository notifications,
         IUnitOfWork unitOfWork,
         TokenService tokens,
-        ICorrelationContext correlation)
+        ICorrelationContext correlation,
+        IOutbox outbox)
     {
         _userManager = userManager;
         _db = db;
@@ -48,6 +52,7 @@ public class JmlController : ControllerBase
         _unitOfWork = unitOfWork;
         _tokens = tokens;
         _correlation = correlation;
+        _outbox = outbox;
     }
 
     private int CurrentUserId =>
@@ -86,14 +91,33 @@ public class JmlController : ControllerBase
         if (!string.IsNullOrWhiteSpace(body.Role) && body.Role != Roles.Employee)
             await _userManager.AddToRoleAsync(user, body.Role);
 
-        await _auditLogs.AddAsync(AuditLog.Create(
-            AuditActions.JmlJoiner,
-            EntityTypes.ApplicationUser,
-            user.Id,
-            CurrentUserId,
-            correlationId: _correlation.CorrelationId,
-            details: $"Onboarded {user.FullName} ({user.Email}) with ManagerId={body.ManagerId}"), ct);
-        await _unitOfWork.SaveChangesAsync(ct);
+        if (!string.IsNullOrWhiteSpace(body.TrustBoundary))
+        {
+            if (!Enum.TryParse<TrustBoundary>(body.TrustBoundary, ignoreCase: true, out var boundary))
+                return BadRequest(new { message = $"Unknown trust boundary '{body.TrustBoundary}'." });
+
+            user.TrustBoundary = boundary;
+            await _userManager.UpdateAsync(user);
+        }
+
+        await _unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await _auditLogs.AddAsync(AuditLog.Create(
+                AuditActions.JmlJoiner,
+                EntityTypes.ApplicationUser,
+                user.Id,
+                CurrentUserId,
+                correlationId: _correlation.CorrelationId,
+                details: $"Onboarded {user.FullName} ({user.Email}) with ManagerId={body.ManagerId}"), token);
+
+            // The identity has to exist in every connected target before anything can be granted
+            // in it, so the joiner asks for it in the same transaction that creates the account.
+            // The outbox carries it from here: a target that is down delays the provisioning, it
+            // does not fail the onboarding.
+            _outbox.Enqueue(ProvisioningPlanner.JoinerMessage(user.Id));
+
+            await _unitOfWork.SaveChangesAsync(token);
+        }, ct);
 
         return Ok(new { userId = user.Id, user.Email, user.FullName, message = "Joiner onboarded." });
     }
@@ -291,6 +315,6 @@ public class JmlController : ControllerBase
     }
 }
 
-public record JoinerBody(string FirstName, string LastName, string Email, int? ManagerId, string? Role, string? InitialPassword);
+public record JoinerBody(string FirstName, string LastName, string Email, int? ManagerId, string? Role, string? InitialPassword, string? TrustBoundary = null);
 public record MoverBody(int UserId, int NewManagerId);
 public record LeaverBody(int UserId);
