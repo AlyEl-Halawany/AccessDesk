@@ -1,614 +1,529 @@
 # Failure modes
 
-A catalogue of what breaks, what the system actually does when it breaks, how an operator
-finds out, and what recovery looks like. Every entry is grounded in the code as of
-`feat/transactional-outbox` (`e352d91`); where the honest answer is that the system degrades
-badly, the entry says so instead of describing the design's intent.
+What breaks, what the system does about it, what an operator sees, and what to do. Every entry was
+checked against the code on `main` at `d3ed24c`. Where the honest answer is that the system behaves
+badly, the entry says so.
 
-Two rules for reading this document:
+Read the "what it does" line as behaviour, not intent. If a mechanism exists only in a comment, the
+entry says that too.
 
-- "What it does now" is behaviour, not aspiration. If a mechanism exists only in a comment, it
-  is called out.
-- Detection is what an operator can actually observe today: a health payload, a metric, a log
-  line, a response code, or a SQL query. Where a signal is misleading, that is stated.
+![Outbox and dead-letter path](diagrams/outbox.png)
 
 ## The shared state map
 
-Three different concerns ride on one store (`IDistributedStateStore`), which is why "Redis is
-down" is not one failure mode but five. Keys, all prefixed by `DistributedState:KeyPrefix`
-(default `accessdesk:`):
+Four concerns ride on one store (`IDistributedStateStore`), which is why "Redis is down" is five
+different failures. Keys are prefixed by `DistributedState:KeyPrefix`, default `accessdesk:`.
 
-| Key | Written by | TTL | Read on the hot path |
+| Key | Written by | TTL | Read on |
 | --- | --- | --- | --- |
 | `auth:token-version:{userId}` | `TokenRevocationStore` | 1440 min (`TokenRevocationEntryTtlMinutes`) | every authenticated request |
-| `auth:session:{sessionId:N}` | `TokenRevocationStore` | session lifetime, or 1440 min for `revoked` | every authenticated request that carries `sid` |
-| `ratelimit:{policy}:{partition}` | `RedisDistributedStateStore` fixed-window script | one window (60 s) | every request that hits a policy |
+| `auth:session:{sessionId:N}` | `TokenRevocationStore` | session lifetime, or 1440 min for a revoked marker | every authenticated request carrying `sid` |
+| `ratelimit:{policy}:{partition}` | fixed-window script in the store | one window, 60 s | every request that hits a policy |
 | `audit:chain-lock` | `DistributedAuditChainGate` | 30 s, renewed every 10 s | every governance write that appends an audit row |
-| `mfa:challenge:{id}` | `MfaChallengeStore` | 300 s (`ChallengeTtlSeconds`) | MFA sign-in only |
-| `health:ping` | readiness probe | none | `/health/ready` |
+| `mfa:challenge:{id}` | `MfaChallengeStore` | 300 s (`Authentication:Mfa:ChallengeTtlSeconds`) | second-factor sign-in only |
 
-Revocation reads are a single `MGET` for the version key and the session key, so the hot path
-costs one round trip, not two. The audit lock is acquired with `SET NX PX`, renewed and
-released with Lua compare-and-set scripts. Rate limiting is `INCR` + `PEXPIRE` in one script.
+Token validation reads the version key and the session key in one `MGET`. The audit lock is taken
+with `SET NX PX`, renewed and released with compare-and-set scripts. Rate limiting is `INCR` plus
+`PEXPIRE` in one script.
 
----
+## 1. Shared state is unreachable
 
-## 1. Redis unreachable
+Five operations fail in four different ways. Two of them are deliberately fail-open.
 
-Five operations fail in four different ways. There is no single answer, and two of them are
-deliberately fail-open.
+### 1a. Token validation reads
 
-### 1a. Revocation read (token validation)
+**What fails.** The store cannot be reached while a request is being authenticated.
 
-**What it does now.** `TokenRevocationStore.GetAccessTokenStateAsync` catches
-`DistributedStateUnavailableException`, logs a warning, and reads the answer from SQL Server
-instead: `ApplicationUser.TokenVersion` and `DeactivatedAt` for the version, `UserSessions` for
-the session verdict. The answer stays correct and the cost becomes one query per authenticated
-request. The SQL answer is written back to the store, and that write failing is swallowed,
-because serving the SQL answer was the point.
+**What it does.** `TokenRevocationStore.GetAccessTokenStateAsync` catches
+`DistributedStateUnavailableException`, logs a warning, and answers from SQL Server instead:
+`ApplicationUser.TokenVersion` and `DeactivatedAt` for the version, `UserSessions` for the session
+verdict. The answer stays correct. The cost is one query per authenticated request. The SQL answer
+is written back to the store and a failed write is swallowed, because serving the answer was the
+point.
 
-If SQL Server is also unreachable, the exception escapes into `JwtBearerEvents.OnTokenValidated`,
-which calls `context.Fail("Revocation state is unavailable; the token cannot be validated.")`.
-The result is a 401, not a 500. A token whose revocation state cannot be checked is not
-accepted.
+If SQL Server is also unreachable the exception reaches `JwtBearerEvents.OnTokenValidated`, which
+calls `context.Fail`. The caller gets 401, not 500.
 
-**How you detect it.** `/health/ready` reports `distributed_state: Unhealthy` with
-`canServeGovernanceTraffic: false` and the description naming which operations fail closed.
-Log lines: `Shared state is unavailable while validating a token for user {UserId}; falling back
-to SQL` and `Shared state is unavailable while checking token revocation for user {UserId};
-falling back to SQL`. Latency rises by roughly the configured Redis timeouts per request
-(`ConnectTimeout` and `SyncTimeout` are both 2 s), because a call that finds the connection down
-attempts a reconnect and then a command that cannot be served.
+**What an operator sees.** `/health/ready` reports `distributed_state: Unhealthy` with
+`canServeGovernanceTraffic: false`. Log lines `Shared state is unavailable while validating a token
+for user {UserId}; falling back to SQL`. Latency rises by the store timeouts on each call, and a
+wave of 401s that looks like a mass logout.
 
-**How you recover.** Fix Redis, or point `DistributedState:RedisConnectionString` at a working
-server and restart. No data is lost: the durable values are in SQL and the store repopulates on
-first use. Nothing needs replaying.
+**What to do.** Restore the store. Nothing needs replaying: the durable values are in SQL and the
+store refills on first use. Before believing a "nobody can sign in" report, read `/health/ready`: a
+401 storm with `database: Healthy` and `distributed_state: Unhealthy` is this, not an auth bug.
 
-**Note.** If both Redis and SQL are down, operators see a wave of 401s rather than 503s. That
-is correct behaviour and it looks exactly like a mass logout, so check `/health/ready` before
-believing a user report.
+### 1b. Revocation writes
 
-### 1b. Revocation write
+**What fails.** The store cannot be reached when a revocation is being published.
 
-**What it does now.** `SetMinimumValidTokenVersionAsync` and `MarkSessionRevokedAsync` do not
-catch. They throw, and the exception propagates to `GlobalExceptionMiddleware`, which turns it
-into a **503** titled "Shared state is unavailable." `GlobalExceptionMiddleware` maps
-`DistributedStateUnavailableException` to 503 and sets `Retry-After: 5`, because the request was
-well formed and the caller did nothing wrong: shared state being unreachable is a temporary
-condition, not a server fault, and the retry hint is what lets a client back off instead of
-retrying blindly.
+**What it does.** It depends on the call site, and the difference matters.
 
-The call sites differ in what has already happened when the write fails:
-
-| Call site | State at failure | Result |
+| Call site | Order | Result |
 | --- | --- | --- |
-| `AuthController.Login` (`SetMinimumValidTokenVersionAsync` before the session starts) | nothing written | 503, no session. Password sign-in is unavailable while the store is down. |
-| `TokenService.EndSessionAsync` (logout, `DELETE /api/auth/sessions/{id}`) | marker write happens before the row change | 503, nothing changed. The session survives. |
-| `TokenService.EndAllSessionsAsync` (`POST /api/auth/revoke-sessions`) | store writes happen before `SaveChanges` | 503, nothing changed. **No** session is revoked. |
-| `TokenService.RevokeForReuseAsync` (replay detection) | store writes happen before `SaveChanges` | 503, nothing committed. See entry 8. |
-| `JmlController.Leaver` | store write happens **after** the transaction commits | 503 with the deactivation already committed. See entry 8 for the consequence. |
-| `TokenService.MarkSessionActiveAsync` (session start) | wrapped in a `try`/`catch` | warning logged, session works, validation falls back to SQL. The one write that is allowed to fail. |
+| `AuthController.Login` | version published before the session starts | 503, no session. Password sign-in is unavailable while the store is down |
+| `TokenService.EndSessionAsync` (sign-out, `DELETE /api/auth/sessions/{id}`) | session marker written before the rows change | 503, nothing changed, the session survives |
+| `TokenService.EndAllSessionsAsync` (`POST /api/auth/revoke-sessions`) | rows commit, then publish | 200. The revocation is real. Other instances keep a stale entry until it expires or is deleted |
+| `TokenService.RevokeForReuseAsync` (replay containment) | rows commit, then publish | 401 to the attacker. Same stale-entry window on other instances |
+| `JmlController.Leaver` | rows commit, then publish | 200. Same stale-entry window |
+| `TokenService.MarkSessionActiveAsync` (session start) | best effort, caught | warning only. Validation falls back to SQL |
 
-**How you detect it.** 503s on the auth and JML endpoints, with the underlying
-`DistributedStateUnavailableException` logged as a warning under `Shared state was unavailable
-on {Method} {Path}`. `/health/ready` is Unhealthy at the same time.
+`GlobalExceptionMiddleware` maps `DistributedStateUnavailableException` to 503 with
+`Retry-After: 5`, so the rows that do throw are honest about being temporary.
 
-**How you recover.** Restore Redis and repeat the operation. For a `Leaver` that returned 503
-after committing, do not repeat it: the account is already deactivated and a retry answers
-`User is already deactivated`. Instead, re-run the revocation publish by calling
-`POST /api/auth/users/{userId}/sessions` cleanup or `POST /api/auth/revoke-sessions` as that
-user is not possible, so the operator path is entry 8's "close the window": the store entry is
-the only thing missing, and it is repopulated from SQL on the next read after the old entry
-expires (up to 24 h) or immediately if the key is deleted by hand:
+The stale-entry window is the part to understand. A cached version is trusted without consulting
+SQL, so if the publish failed, another instance keeps the old minimum version until the entry
+expires (24 hours by default) or is deleted. The revocation is committed and correct in SQL; the
+other instances just do not look at SQL while their entry is present.
+
+**What an operator sees.** 503 on the endpoints in the first two rows, a warning
+`Shared state was unavailable on {Method} {Path}`, and `distributed_state: Unhealthy`.
+
+**What to do.** Restore the store and repeat the operation. For a committed revocation whose
+publish failed, do not repeat it (a second leaver answers "User is already deactivated"). Delete the
+stale keys instead, so the next validation falls back to SQL and finds the truth:
 
 ```bash
-redis-cli DEL "accessdesk:auth:token-version:<userId>"
+redis-cli -u "$ACCESSDESK_REDIS_CONNECTION" DEL "accessdesk:auth:token-version:<userId>"
 ```
 
-That delete is safe: the next read misses, reads SQL, sees `DeactivatedAt`, and returns
-`int.MaxValue`.
+Deleting a version key is safe. The next read misses, reads SQL, sees the raised version or
+`DeactivatedAt`, and returns `int.MaxValue` for a deactivated account.
 
 ### 1c. Rate limiting
 
-**What it does now.** Four policies, two decisions, both asserted by tests
-(`RateLimitMultiInstanceTests`):
+**What fails.** The counter store cannot be reached.
+
+**What it does.** Four policies, two decisions. Both are pinned by `RateLimitMultiInstanceTests`.
 
 | Policy | Budget | Store unreachable | Why |
 | --- | --- | --- | --- |
-| `login` | 5/min | fail closed, 429 | unlimited password guessing is not recoverable |
-| `auth-refresh` | 15/min | fail closed, 429 | same |
-| `api-write` | 60/min | fail open, allowed | sheds load, protects no credential |
-| `global` | 180/min | fail open, allowed | taking the API down for load shedding is the worse outcome |
+| `login` | 5 per minute | fail closed, 429 | unlimited password guessing is not recoverable |
+| `auth-refresh` | 15 per minute | fail closed, 429 | same |
+| `api-write` | 60 per minute | fail open | sheds load, protects no credential |
+| `global` | 180 per minute | fail open | taking the API down to shed load is worse |
 
-The fail-closed lease carries a synthetic `Retry-After` of 30 s, so a client is told to wait
-rather than to retry immediately.
+The fail-closed refusal carries a synthetic 30 s `Retry-After`.
 
-**How you detect it.** 429s on `/api/auth/login`, `/api/auth/refresh`, `/api/auth/external` and
-`/api/auth/mfa/verify` while other endpoints keep working. The refusal reason string
-("shared state unavailable; failing closed") is only visible through
-`RateLimitLease.TryGetMetadata`, not in the HTTP body.
+**What an operator sees.** 429 on `/api/auth/login`, `/api/auth/refresh`, `/api/auth/external` and
+`/api/auth/mfa/verify` while other endpoints keep working.
+`accessdesk_ratelimit.store_outages_total` counts every decision taken during the outage, so an
+outage that lets traffic through does not read as calm traffic.
 
-**How you recover.** Restore Redis. Nothing to replay. If the outage is long, note that login
-is unavailable for its duration, which means no new sessions anywhere in the deployment.
+**What to do.** Restore the store. Nothing to replay. While it is down nobody can sign in.
 
 ### 1d. Audit sequencing
 
-**What it does now.** Fails closed, and fast. `DistributedAuditChainGate.AcquireAsync` calls
-`SetStringIfAbsentAsync` and rethrows `DistributedStateUnavailableException` immediately; the
-10 s `AuditChainAcquireTimeoutSeconds` budget only applies when the lock is *held by someone
-else*, not when the store is unreachable.
+**What fails.** The chain lock cannot be acquired because the store is unreachable.
 
-Every write that appends an audit row therefore fails: request submission, approval, rejection,
-cancellation, SoD resolution, application and SoD-rule changes, review decisions, JML, session
-administration, MFA success and failure records, and the leaver. Reads keep working. The API
-returns 503 for the write, and the transaction rolls back, so no state change happens without
-its audit row. That is the trade: governance writes stop rather than commit unsequenced.
+**What it does.** Fails closed and fast. `DistributedAuditChainGate.AcquireAsync` rethrows
+`DistributedStateUnavailableException` immediately when the store cannot be reached; the 10 s
+`AuditChainAcquireTimeoutSeconds` budget applies only when another writer holds the lock. Every
+write that appends an audit row fails with 503 and its transaction rolls back: submission, approval,
+rejection, cancellation, SoD resolution, application and rule changes, review decisions, JML, session
+administration, MFA records. Reads keep working.
 
-Two knock-on effects worth knowing:
+**What an operator sees.** 503 on writes and 200 on reads, which is the signature that separates
+this from a database outage. `distributed_state: Unhealthy`. Log line
+`Could not connect to the shared state store` or `Shared state command failed for key
+'accessdesk:audit:chain-lock'`.
 
-- `MfaService.CompleteAsync` writes `Security.MfaSucceeded` in a *second* save after the session
-  has committed. If that save fails, the user has a working session and no audit record of the
-  factor being satisfied. The session is real; the evidence is missing.
-- `TokenService.RevokeForReuseAsync` and `EndAllSessionsAsync` publish to the store before they
-  save, so a store outage also blocks the security response itself (entry 8).
-
-**How you detect it.** 503s on every write endpoint, `accessdesk_http_requests_total{status="503"}`
-climbing, and log lines containing `Could not connect to the shared state store (Redis)` or
-`Shared state command failed for key 'accessdesk:audit:chain-lock'`. `/health/ready` Unhealthy.
-Reads (`GET`) keep returning 200, which is the signature that separates this from a database
-outage.
-
-**How you recover.** Restore Redis. Writes resume immediately, and the chain continues from its
-last committed row; sequence numbers are not consumed by a failed append.
+**What to do.** Restore the store. Writes resume immediately and the chain continues from its last
+committed row: a failed append consumes no sequence number.
 
 ### 1e. MFA challenges
 
-**What it does now.** `MfaChallengeStore.IssueAsync` and `RedeemAsync` do not catch. A
-password-correct sign-in for an MFA-enabled account returns 503 at challenge issue; a
-`POST /api/auth/mfa/verify` returns 503 at redemption. MFA-enabled users cannot sign in at all
-while the store is down. Non-MFA users are unaffected by this path, but see 1b: password login
-still needs the store.
+**What fails.** The challenge store is unreachable.
 
-**How you detect it.** 503s on `/api/auth/login` for a subset of users only, plus the same
-`Shared state was unavailable on {Method} {Path}` warning.
+**What it does.** `MfaChallengeStore.IssueAsync` and `RedeemAsync` do not catch. A password-correct
+sign-in for an MFA-enabled account returns 503 at challenge issue; `POST /api/auth/mfa/verify`
+returns 503 at redemption. Those users cannot sign in. Users without a second factor are unaffected
+by this path but still need the store for the version publish (1b).
 
-**How you recover.** Restore Redis. In-flight challenges are lost (5-minute TTL anyway); users
-sign in again.
+**What an operator sees.** 503 on `/api/auth/login` for a subset of accounts, and the same
+`Shared state was unavailable` warning.
+
+**What to do.** Restore the store. Challenges in flight are lost (they live 5 minutes anyway) and
+users sign in again.
 
 ### 1f. Readiness
 
-`/health/live` stays green throughout, deliberately: restarting the process would not fix a
-Redis outage. `/health/ready` goes Unhealthy with
-`canServeGovernanceTraffic: false`. A load balancer that honours readiness removes the instance
-from rotation, which for this failure is the correct outcome: the instance cannot do the work.
+`/health/live` stays green throughout, on purpose: restarting the process does not fix a store
+outage. `/health/ready` goes Unhealthy with `canServeGovernanceTraffic: false`, which takes the
+instance out of rotation, which is correct, because it cannot do the work.
 
----
+## 2. Shared state loses its data
 
-## 2. Redis loses its data (flush, eviction, failover to an empty replica)
+Flush, eviction, or a failover to an empty replica.
 
-**What it does now.** Correctness survives; cost and rate limits do not.
+**What fails.** The coordination state is gone; the durable state is not.
 
 | Lost key | Consequence |
 | --- | --- |
-| `auth:token-version:*` | Next validation misses, reads SQL, gets the right answer, repopulates. One query per affected user, once. A revoked token stays revoked because SQL holds `TokenVersion` and `DeactivatedAt`. |
-| `auth:session:*` | Next validation misses, reads the `UserSessions` row. A revoked session stays revoked. |
-| `ratelimit:*` | Every window restarts. An attacker gets a fresh budget for the remainder of the current minute. No permanent effect. |
-| `audit:chain-lock` | If it was not held, the next writer takes it normally. If it *was* held and the key vanishes mid-transaction, a second writer can enter the read-head/seal/commit sequence; the unique index on `AuditLogs.SequenceNumber` rejects one of the two commits and that writer's governance write fails with a 503. The chain does not fork. |
-| `mfa:challenge:*` | Challenges in flight are lost. Users restart sign-in. |
+| `auth:token-version:*` | next validation misses, reads SQL, gets the right answer, repopulates. One query per affected user, once |
+| `auth:session:*` | next validation misses, reads the `UserSessions` row. A revoked session stays revoked |
+| `ratelimit:*` | every window restarts. An attacker gets the rest of the current minute |
+| `audit:chain-lock` | if it was free, the next writer takes it. If it vanished under a live writer, two writers can enter the seal sequence and the unique index on `AuditLogs.SequenceNumber` rejects one commit, which fails that write with 500. The chain does not fork |
+| `mfa:challenge:*` | challenges in flight are lost |
 
-**How you detect it.** No direct signal. Watch for a burst of single SQL queries per request
-(latency, `Microsoft.EntityFrameworkCore` logs at Information are off by default, so use
-`/metrics` latency or a database-side query counter), a sudden return of rate limiting for
-traffic that was being refused, and `The audit chain lock lease was lost while held; another
-instance may now be writing the chain` if a lock was evicted under a live writer.
+**What an operator sees.** No direct signal. Latency from one SQL query per request, rate limiting
+that suddenly stops refusing traffic that was being refused, and
+`The audit chain lock lease was lost while held; another instance may now be writing the chain` if a
+lock was evicted under a live writer.
 
-**How you recover.** Nothing to do. The store is a cache plus a coordination point, not a source
-of truth. If Redis was configured with persistence (the Compose service runs
-`--appendonly yes`) a restart usually restores most of it anyway.
+**What to do.** Nothing. The store is a cache plus a coordination point, not a source of truth.
+Compose runs Redis with `--appendonly yes`, so a restart usually restores most of it. There is no
+readiness signal that tells an empty store from a healthy one: the probe pings, it does not read
+data.
 
-**What is not covered.** There is no readiness signal that distinguishes "empty Redis" from
-"healthy Redis". An empty store looks healthy, because `PingAsync` does a `GET` on
-`health:ping` and ignores the result.
+## 3. The outbox is lagging
 
----
+**What fails.** Delivery is late. Governance writes are unaffected.
 
-## 3. Outbox processor lagging
+**What it does.** Lag is the age of the oldest `Pending` row, computed from `CreatedAt` at the end
+of each cycle and published as `accessdesk_outbox_lag_seconds`. Two thresholds:
 
-**What it does now.** Delivery continues, just late. Lag is the age of the oldest row still
-`Pending`, computed from `OutboxMessages.CreatedAt` in each cycle, and it is read against two
-thresholds:
-
-| Lag | `outbox` check on `/health/ready` | Why |
+| Lag | `outbox` check | Why |
 | --- | --- | --- |
-| above `Outbox:LagThreshold` (default 5 minutes) | **Degraded** | The governance write succeeded; only the side effect is late. |
-| above `Outbox:LagCriticalThreshold` (default 30 minutes) | **Unhealthy** | Delivery has stopped rather than slowed, and the instance should stop advertising itself as ready. |
+| over `Outbox:LagThreshold`, default 5 minutes | Degraded | the governance write succeeded, only the side effect is late. The processor lives in this process, so removing the instance from rotation would not make delivery faster, it would turn a slow outbox into an outage |
+| over `Outbox:LagCriticalThreshold`, default 30 minutes | Unhealthy | past this the honest reading is "not being delivered". 30 minutes is longer than any transient backlog and short enough that a stopped processor is caught inside one on-call shift |
 
-The split is deliberate, and it is the answer to "should readiness fail when the outbox lags".
-Readiness that fails at five minutes takes a healthy instance out of rotation for a transient
-backlog, and because the processor runs inside this process, removing the instance does not make
-delivery any faster: it turns a slow outbox into an outage. Thirty minutes is long enough that
-the backlog is no longer transient and short enough that a stopped processor is caught inside one
-on-call shift. Liveness never looks at lag at all: a restart would not fix a downstream SMTP
-server, and a late side effect is not a dead process.
+Liveness never looks at lag. A restart does not fix a slow SMTP server, and a late side effect is
+not a dead process.
 
-Causes in practice, in order of likelihood: a slow handler holding the batch, a saturated
-database, a growing batch backlog because `BatchSize` (20) is small and claiming costs two round
-trips per message, or a downstream SMTP server timing out.
+The usual causes, in order: a handler holding the batch (SMTP timeouts), a saturated database, a
+backlog growing faster than 20 messages per 5 seconds per instance, or a target that answers slowly
+during provisioning.
 
-**How you detect it.** `/health/ready`:
-
-```bash
-curl -s localhost:5201/health/ready | jq '.checks[] | select(.name=="outbox") | {status, description, data}'
-```
-
-`data.lagSeconds`, `data.pending`, `data.due`, `data.oldestPendingAt`, `data.lastSuccessAt`,
-`data.lastError`. Metrics: `accessdesk_outbox_lag_seconds` (gauge) and
-`accessdesk_outbox_processed_total` (counter). Authoritative check, because the health payload is only
-as fresh as the last cycle:
-
-```sql
-SELECT
-  COUNT(*) AS pending,
-  SUM(CASE WHEN NextAttemptAt <= SYSUTCDATETIME() THEN 1 ELSE 0 END) AS due,
-  MIN(CreatedAt) AS oldest,
-  DATEDIFF(SECOND, MIN(CreatedAt), SYSUTCDATETIME()) AS lag_seconds
-FROM OutboxMessages
-WHERE Status = 'Pending';
-```
-
-**How you recover.** If lag is falling, wait. If it is flat, find out why: `LastError` on the
-oldest rows names the handler exception, and `LockedBy`/`LockedUntil` show whether a processor
-is holding rows it cannot finish. A row whose lease is expired is claimable again, so a stuck
-processor self-heals when the lease lapses (2 minutes). Raising `Outbox:BatchSize` or
-`Outbox:PollInterval` needs a restart and is a throughput change, not a repair.
-
----
-
-## 4. Outbox processor stopped
-
-**What it does now.** Nothing is delivered. Readiness is the in-product signal that catches it,
-and it catches it because the check stopped trusting the last completed cycle.
-
-- `OutboxProcessor` is registered as a hosted service in the API process
-  (`Program.cs`, skipped only in the `Testing` environment). If the API is up, a processor is
-  expected to be running, and `OutboxWorkerState.ExpectProcessor()` records that expectation. If
-  the API is down there is no processor, but then nothing is serving traffic either.
-- The loop catches every exception from a cycle and continues (`Outbox cycle failed`), so the
-  loop only exits on shutdown. A permanently failing cycle keeps the loop alive and keeps
-  retrying at `PollInterval`; that is entry 3 (lag), not this one.
-- `OutboxHealthCheck` reports **Unhealthy** when a processor is expected and no cycle has
-  *started* for longer than `Outbox:ProcessorStaleAfter` (default 2 minutes), measured from
-  `LastRunStartedAt` and, before the first cycle, from the worker state's creation time so a
-  probe landing during startup does not call a starting worker a dead one.
-  `data.processorExpected`, `data.lastCycleStartedAt` and `data.lastSuccessAt` in the payload show
-  which branch decided.
-- Before that check existed the state was only updated when a cycle *completed*, so a dead
-  processor left the last good snapshot in place and readiness stayed green indefinitely. The
-  snapshot is still what the lag and dead-letter branches read; only the liveness question is
-  answered from the cycle start time.
-- Liveness stays green: a stopped in-process worker is not fixed by restarting the process, and
-  the instance still serves reads. Readiness is what takes it out of rotation.
-
-Detect it from `/health/ready`; the SQL below is how you confirm it from the data side:
-
-```sql
--- Is anything moving? Run twice, 60 s apart.
-SELECT Status, COUNT(*) AS n, MIN(CreatedAt) AS oldest, MAX(ProcessedAt) AS last_processed
-FROM OutboxMessages
-GROUP BY Status;
-
--- Rows whose lease expired and were never finished: a processor died mid-batch.
-SELECT Id, EventType, AttemptCount, LockedBy, LockedUntil
-FROM OutboxMessages
-WHERE Status = 'Pending' AND LockedUntil IS NOT NULL AND LockedUntil < SYSUTCDATETIME();
-```
-
-`MAX(ProcessedAt)` not advancing while `Pending` grows is the definition of "stopped".
-
-**How you recover.** Restart the API instance. Claiming is conditional on
-`Status = Pending AND NextAttemptAt <= now AND (LockedUntil IS NULL OR LockedUntil <= now)`, so
-rows leased by the dead process are picked up once their lease lapses (2 minutes). Nothing is
-lost; at most one batch is redelivered, and the delivery receipts make redelivery idempotent
-except for email (see `docs/OUTBOX.md`).
-
-**What is missing.** There is no separate worker process and no leader election, so the readiness
-check is the heartbeat. If a future deployment moves delivery out of the API, the check has to
-follow the processor: `ExpectProcessor()` is per-host, and a host that does not run a processor
-reports `processorExpected: false` rather than a false alarm.
-
----
-
-## 5. A poison message sitting in dead letter
-
-**What it does now.** After `Outbox:RetryPolicy:MaxAttempts` (5 by default) failures the row
-becomes `DeadLettered`. It is never claimed again, it stays in the table with `LastError`,
-`AttemptCount` and `DeadLetteredAt`, it increments `accessdesk_outbox_dead_lettered_total`, and
-`/health/ready` reports the `outbox` check as Degraded for as long as it exists. Degraded, not
-Unhealthy: the instance keeps serving, because one undeliverable side effect is not a reason to
-take the API out of rotation.
-
-Backoff before dead-lettering is 2 s, 4 s, 8 s, 16 s (base 2 s, doubling, 5-minute cap), so a
-poison message occupies about 30 seconds of retries and then stops.
-
-Typical poison: an `EventType` with no registered handler (a renamed CLR type, or a message
-written by an older version), a payload that no longer deserializes, an SMTP host that rejects
-one specific recipient, or a notification handler that cannot resolve a security admin.
-
-**How you detect it.**
+**What an operator sees.** `/health/ready`:
 
 ```bash
 curl -s localhost:5201/health/ready | jq '.checks[] | select(.name=="outbox")'
 ```
 
+`data.lagSeconds`, `pending`, `due`, `deadLettered`, `oldestPendingAt`, `lastSuccessAt`,
+`lastError`. The health numbers are only as fresh as the last completed cycle. The authoritative
+read is the table:
+
+```sql
+SELECT COUNT(*) AS pending,
+       SUM(CASE WHEN NextAttemptAt <= SYSUTCDATETIME() THEN 1 ELSE 0 END) AS due,
+       MIN(CreatedAt) AS oldest,
+       DATEDIFF(SECOND, MIN(CreatedAt), SYSUTCDATETIME()) AS lag_seconds
+FROM OutboxMessages
+WHERE Status = 'Pending';
+```
+
+**What to do.** If lag is falling, wait. If it is flat, read `LastError` on the oldest rows: it
+names the handler exception. `LockedBy` and `LockedUntil` show whether a processor is holding rows
+it cannot finish. A row whose lease lapsed is claimable again, so a dead processor self-heals within
+2 minutes. Raising `Outbox:BatchSize` or shortening `Outbox:PollInterval` is a throughput change and
+needs a restart.
+
+## 4. The outbox processor has stopped
+
+**What fails.** Nothing is delivered at all.
+
+**What it does.** `OutboxHealthCheck` reports Unhealthy when a processor is expected in this host
+and no cycle has started for `Outbox:ProcessorStaleAfter` (2 minutes), measured from
+`LastRunStartedAt` and, before the first cycle, from the worker state's creation time so a probe
+during startup does not call a starting worker a dead one. The cycle loop catches every exception
+and continues, so a permanently failing cycle is lag (entry 3), not this. The loop only exits on
+shutdown.
+
+Before that check existed the state was only written when a cycle completed, so a dead processor
+left the last good snapshot in place and readiness stayed green. Only the liveness question is
+answered from the cycle start time; the lag and dead-letter branches still read the snapshot.
+
+**What an operator sees.** `outbox: Unhealthy` with `data.processorExpected: true`,
+`data.lastCycleStartedAt` older than 2 minutes, and this from the data side, run twice a minute
+apart:
+
+```sql
+SELECT Status, COUNT(*) AS n, MIN(CreatedAt) AS oldest, MAX(ProcessedAt) AS last_processed
+FROM OutboxMessages GROUP BY Status;
+```
+
+`last_processed` frozen while `Pending` grows is the definition of stopped.
+
+**What to do.** Restart the API instance. Claiming is conditional on `Status = Pending AND
+NextAttemptAt <= now AND (LockedUntil IS NULL OR LockedUntil <= now)`, so rows leased by the dead
+process are picked up once their 2-minute lease lapses. At most one batch is redelivered, and the
+delivery receipts make that idempotent except for email (entry 13).
+
+There is no separate worker process and no leader election, so readiness is the only heartbeat. If
+delivery ever moves out of the API process, the check has to move with it: `ExpectProcessor()` is
+per host, and a host that does not run a processor reports `processorExpected: false` rather than a
+false alarm.
+
+## 5. A poison message reaches dead letter
+
+**What fails.** One message can never be delivered.
+
+**What it does.** After 5 failed attempts (`Outbox:RetryPolicy:MaxAttempts`) the row becomes
+`DeadLettered`. Backoff is 2 s, 4 s, 8 s, 16 s (base 2 s, doubling, 5-minute cap), so a poison
+message burns about 30 seconds and then stops. It is never claimed again, keeps `LastError`,
+`AttemptCount` and `DeadLetteredAt`, and increments `accessdesk.outbox.dead_lettered_total`.
+Readiness reports `outbox: Degraded` for as long as any dead letter exists, not Unhealthy: one
+undeliverable side effect is not a reason to take the instance out of rotation.
+
+Typical causes: an `EventType` with no registered handler (a renamed CLR type, or a row written by
+an older version), a payload that no longer deserializes, one recipient the SMTP relay rejects, or a
+provisioning target that stays down.
+
+**What an operator sees.**
+
 ```sql
 SELECT Id, EventType, AttemptCount, DeadLetteredAt, LEFT(LastError, 300) AS error
-FROM OutboxMessages
-WHERE Status = 'DeadLettered'
-ORDER BY DeadLetteredAt DESC;
+FROM OutboxMessages WHERE Status = 'DeadLettered' ORDER BY DeadLetteredAt DESC;
 ```
 
 Log line at dead-letter time: `Outbox message {MessageId} ({EventType}) dead-lettered after
-{Attempts} attempt(s)`, logged at Error with the exception attached.
+{Attempts} attempt(s)`, at Error with the exception attached.
 
-**How you recover.** `POST /api/outbox/dead-letters/{id}/replay` as a SecurityAdmin claims the row,
-clears the lease and the dead-letter stamp, resets the attempt budget and writes an
-`OutboxDeadLetterReplayed` audit row naming the principal, the message id and the `LastError` it
-recovered from. A second replay is a 409 and writes nothing. The manual statement below is the
-fallback when the API is down; it must clear the lease as well as the attempt budget or the row is
-not claimable:
+**What to do.** Fix the cause first. Replaying into the same broken handler burns the budget again.
+Then replay it through the API as a SecurityAdmin:
 
-```sql
-UPDATE OutboxMessages
-SET Status = 'Pending',
-    AttemptCount = 0,
-    NextAttemptAt = SYSUTCDATETIME(),
-    LockedBy = NULL,
-    LockedUntil = NULL,
-    LastError = NULL,
-    DeadLetteredAt = NULL
-WHERE Id = @id AND Status = 'DeadLettered';
+```bash
+curl -s -X POST localhost:5201/api/outbox/dead-letters/1234/replay -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-Before replaying, fix the cause. Replaying into the same broken handler just burns the budget
-again. Handlers that already recorded a receipt are skipped, so a partially delivered message
-completes the rest without repeating what worked.
+The endpoint resets status, attempts, lease, `LastError` and the dead-letter stamp in one
+transaction with an `OutboxDeadLetterReplayed` audit row naming the principal, the message id and the
+error it recovered from. A second replay is 409 and writes nothing. Handlers that already recorded a
+receipt are skipped, so a partially delivered message finishes the rest without repeating what
+worked.
 
-**Known limitation.** The manual UPDATE is still invisible in `AuditLogs`; the only evidence is the
-`ProcessedAt`/`DeadLetteredAt` columns and the processor log. Replay through the endpoint, which is
-audited.
+The manual `UPDATE` in the runbook is the fallback when the API is down. It leaves no audit row.
 
----
+## 6. Two people approve the same request at once
 
-## 6. Two managers approving the same request in the same millisecond
+**What fails.** Two approvers, or one approver double-clicking, act on the same row.
 
-**What it does now.** One approval wins and the other is refused. The mechanism is
-`AccessRequest.RowVersion` (SQL Server `rowversion`, `IsRowVersion()`), not a lock.
+**What it does.** One wins, the other is refused, and the mechanism is `AccessRequest.RowVersion`
+(a SQL Server `rowversion`), not a lock. Both handlers read `PendingManager`, both check standing,
+both call `ApproveByManager`, both append an audit row, both save. The first `UPDATE` changes the
+version; the second matches zero rows, EF raises `DbUpdateConcurrencyException`, and
+`GlobalExceptionMiddleware` answers 409 with `application/problem+json`. The loser's transaction
+rolls back, including its audit row, so there is exactly one approval record and one notification.
 
-Both handlers read the request in `PendingManager`, both check that the caller is the
-requester's manager, both call `ApproveByManager`, both append an audit row, both save. The
-first `UPDATE` changes the row and the version; the second `UPDATE ... WHERE Id = @id AND
-RowVersion = @old` matches zero rows, EF raises `DbUpdateConcurrencyException`, and
-`GlobalExceptionMiddleware` maps it to **409 Conflict** with `application/problem+json`. The
-loser's transaction rolls back, including its audit row, so there is exactly one approval record
-and one notification.
+The chain lease interacts usefully: the two writes are serialised by it, so the loser seals a
+sequence number and then discards it on rollback. Because the lease is held until commit or
+rollback, the abandoned number is reused by the next writer and no gap appears.
 
-The audit chain lease is not the arbiter here, but it interacts usefully. The two writes are
-serialised by it, so whichever runs second seals a sequence number that it then discards when
-the row-version check fails. Because the lease is released only after commit or rollback, the
-abandoned sequence number is reused by the next writer and no gap appears in the chain.
+Same shape for approve racing reject, and for a manager approving while the requester cancels.
 
-Same shape for a double-clicked approval from one approver, for approve-racing-reject, and for a
-manager approving while the requester cancels.
+**What an operator sees.** A 409 on one client. Nothing in `/metrics` counts 4xx, so there is no
+counter; the audit log shows one `AccessRequest.ApprovedByManager` for the request and the 409
+carries the losing `X-Correlation-Id`.
 
-**How you detect it.** A 409 on one of the two clients. Nothing in `/metrics` counts 4xx, so
-there is no counter to watch; the audit log shows a single `AccessRequest.ApprovedByManager`
-for the request, and `X-Correlation-Id` on the 409 identifies the losing request.
+**What to do.** Nothing. The client reloads and sees the new state. A repeated 409 on one request
+means a client retry loop, which is a client bug.
 
-**How you recover.** Nothing to repair. The client reloads the request and sees the new state.
-A 409 is the correct answer to "act on a state you no longer have"; it is not an error to
-investigate unless it happens repeatedly for one request, which would mean a client retry loop.
+The honest limit: EF InMemory does not enforce `rowversion`, so this is proven by
+`SqlServerConcurrencyTests` against a real server and not by the default test run. On a provider
+that ignores the token, both writes would succeed and the second would overwrite the first.
 
-**What is not covered.** EF InMemory does not enforce `rowversion`, so this behaviour is proven
-only by `SqlServerConcurrencyTests` against a real server. On a provider that ignores the
-concurrency token, both writes would succeed and the second would overwrite the first.
+## 7. The audit chain does not verify
 
----
+**What fails.** The chain is broken, or the check that reads it is wrong.
 
-## 7. The audit sink is unreachable
+**What it does.** `GET /api/audit-logs/verify` walks the chain and returns the first break: a
+sequence gap, a `PreviousHash` that does not match its predecessor, or a `RecordHash` that no longer
+matches the payload. Rows sealed before the v2 canonical format still verify against the legacy
+format, but only up to the first v2 row, so a field-boundary forgery cannot hide in the part written
+after the fix.
 
-**What it does now.** There is no separate sink. The audit row is written by the same
-`SaveChanges` as the state change it describes, in the same transaction, on the same SQL Server.
-So "the audit sink is unreachable" collapses into entry 10, with one important asymmetry: the
-system cannot enter the state where a governance change is committed but its audit record is
-missing, because there is no second system to be missing from.
+There is no external sink. The audit row commits in the same transaction as the state change it
+describes, which is why a governance change cannot be committed without its record. It also means
+the evidence lives in one place: a DBA with write access can rewrite the chain from `GENESIS` and
+nothing off-box contradicts it. `AuditLogChainInitializer` is the only code path that issues an
+`UPDATE` against `AuditLogs` (a one-time backfill for rows that predate the chain) and it runs at
+startup before the instance serves traffic.
 
-That is a real property, not a slogan: `EfUnitOfWork.SaveChangesAsync` captures domain events
-into the outbox and saves the entity, the audit row and the outbox row in one transaction, and
-`AuditChainSealer.SealPendingAsync` runs inside that same save.
-
-The consequence of having no external sink is the one in `docs/THREAT_MODEL.md`: a DBA who can
-write to the database can rewrite the chain from `GENESIS`, and nothing off-box contradicts it.
-Shipping sealed rows to WORM storage or a SIEM is not implemented. `AuditLogChainInitializer` is
-the only code path that issues an `UPDATE` against `AuditLogs` (a one-time backfill for rows
-predating the chain), and it runs at startup, before the instance serves traffic.
-
-**How you detect it.** As entry 10: `database: Unhealthy`, 500s on writes. Integrity drift, as
-opposed to unavailability, is detected by the verify endpoint:
+**What an operator sees.**
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" localhost:5201/api/audit-logs/verify | jq
 # { isValid, totalRecords, brokenAtAuditLogId, brokenAtSequenceNumber, reason, legacyFormatRecords }
 ```
 
-**How you recover.** Restore SQL Server. The chain resumes from its last committed row. If
-`isValid` is false, that is not an availability incident: compare `brokenAtSequenceNumber`
-against external backups or SIEM and treat it as tampering (entry in `docs/RUNBOOK.md`).
+`legacyFormatRecords` above zero is normal on an upgraded database. `isValid: false` is not.
 
----
+**What to do.** Treat it as tampering, not as an incident to repair. Compare
+`brokenAtSequenceNumber` against backups or a SIEM export. Do not "fix" the chain: no code path may
+update an audit row, and `AccessDeskDbContext` throws if one is attempted.
 
-## 8. A refresh token is stolen and replayed
+## 8. A refresh token is replayed
 
-**What it does now.** The replay is detected and the whole account is locked down, provided the
-shared store is reachable.
+**What fails.** The same refresh token is presented twice, which means two parties hold it.
 
-Rotation is a conditional update on `RefreshToken.Version`. The winner writes a successor
-(`Generation + 1`) and revokes the presented token with `ReplacedByTokenHash` set. When the same
-token is presented again, `TokenService.HandleRevokedTokenAsync` sees `WasRotated` and calls
-`RevokeForReuseAsync`, which raises `TokenVersion`, ends **every** session of the account,
-revokes every live refresh token, and writes
-`Security.RefreshTokenReuseDetected` with outcome `Blocked`.
+**What it does.** Rotation is a conditional update on `RefreshToken.Version`, so a second
+presentation of an already-rotated token is detected. `RevokeForReuseAsync` raises `TokenVersion`,
+ends every session of the account, revokes every live refresh token, writes
+`Security.RefreshTokenReuseDetected` with outcome `Blocked`, commits, and then publishes the
+revocation to shared state.
 
-Two presentations do not trigger it, on purpose:
+Two presentations do not trigger it, on purpose. A token revoked without being replaced (sign-out,
+ended session, leaver) is a stale client, not an attacker. A presentation inside
+`RefreshToken:ReuseGraceSeconds` (default 0) of the rotation is a client double submit. The default
+is strict because a false positive signs the user out and is visible, while a missed replay is
+silent.
 
-- A token revoked **without** being replaced (sign-out, ended session, leaver) is a stale
-  client, not an attacker. `RefreshResult.SessionEnded` or `Rejected`, no account-wide action.
-- A presentation inside `RefreshToken:ReuseGraceSeconds` (default 0) of the rotation is treated
-  as a client double submit. The default is strict: a false positive signs the user out and is
-  visible and recoverable, a missed replay is silent.
+The instance that loses a simultaneous rotation race re-reads the row and classifies it the same
+way, so detection does not depend on which instance saw the second presentation.
 
-The losing side of a simultaneous rotation race re-reads the row and is classified the same way,
-so the detection does not depend on which instance saw the second presentation.
-
-**How you detect it.** The client gets 401 with "This refresh token was already used. For safety,
-all sessions for this account have been revoked." Log line: `Refresh token reuse detected for
-user {UserId}; revoked {SessionCount} session(s) and rotated TokenVersion` at Warning. Audit:
+**What an operator sees.** The client gets 401 with "This refresh token was already used. For
+safety, all sessions for this account have been revoked." Log line `Refresh token reuse detected for
+user {UserId}` at Warning. The audit row:
 
 ```sql
-SELECT SequenceNumber, Timestamp, ActorId, Details
-FROM AuditLogs
-WHERE Action = 'Security.RefreshTokenReuseDetected'
-ORDER BY SequenceNumber DESC;
+SELECT SequenceNumber, Timestamp, ActorId, Details FROM AuditLogs
+WHERE Action = 'Security.RefreshTokenReuseDetected' ORDER BY SequenceNumber DESC;
 ```
 
-Every session of that user disappears from `GET /api/auth/sessions` and every access token
-fails on its next request, on every instance, because the version key is read per request.
+**What to do.** The account is contained; the user signs in again. Then find out how the token
+leaked: the audit row gives the time, `UserSessions` gives device labels and IPs. If the publish to
+shared state failed (1b), other instances keep the old version entry until it expires, so delete the
+user's version key to close the window now.
 
-**How you recover.** The account is already contained; the user signs in again. Then do the part
-the system cannot do: find out how the token leaked. The audit row gives the time and the user,
-and `UserSessions` gives the device labels and IPs involved (`LastIpAddress`, `DeviceLabel`).
+## 9. A writer dies or hangs holding the audit chain lease
 
-**Where it degrades badly.** `RevokeForReuseAsync` publishes to the store *before* it saves, and
-does not catch. With Redis unreachable the store write throws, nothing is committed, and the
-caller gets a 503 instead of a 401. Security still holds, because the presented token was
-already revoked by the rotation and no new tokens are issued, but the account-wide revocation
-does not happen and the operator sees a 503 where the design promised a lockdown. The fix
-belongs in code: publish after commit with the rows as the backstop, or catch the store failure
-and still commit the revocation.
+**What fails.** The process holding the lease stops making progress.
 
-**Also degraded.** `JmlController.Leaver` revokes session rows in SQL but never writes the
-`auth:session:{id}` markers, unlike `EndAllSessionsAsync`. Its post-commit
-`SetMinimumValidTokenVersionAsync(int.MaxValue)` is what closes the gap. If that call fails
-(entry 1b), a deactivated user's existing access tokens keep working until they expire, up to
-15 minutes, and until the stale version key's TTL lapses (24 h) the SQL fallback is never
-consulted. Refresh is already dead in SQL, so no new tokens are issued.
+**What it does.** The lease is `SET audit:chain-lock <token> PX 30000 NX`, renewed every 10 s
+(`max(lease/3, 250 ms)`) by a task on the lease object. Three cases:
 
----
+- **The process dies.** Renewal stops, the key expires within 30 s, the writer's uncommitted rows
+  roll back. No sequence number was consumed and no hash link was written. The next writer reads the
+  head and seals the next link.
+- **The process is alive but stuck** (a hung `SaveChanges`, a lock wait on SQL). Renewal keeps the
+  lease alive indefinitely. Every other governance write in the deployment retries for 10 s and then
+  fails with 503. This is the bad case: one stuck request blocks every audit-bearing write for as
+  long as it is stuck.
+- **One renewal fails.** The task logs `Failed to renew the audit chain lock lease` and stops
+  retrying. If the lease then lapses under the live writer, a second writer can enter the same
+  sequence; the unique index on `AuditLogs.SequenceNumber` rejects one of the commits and that write
+  fails with 500 rather than forking the chain. A writer that notices it lost the lease logs
+  `The audit chain lock lease was lost while held; another instance may now be writing the chain` and
+  carries on, because it cannot undo work already sent to the database.
 
-## 9. A writer dies while holding the audit chain lease
+![Audit chain and lease](diagrams/audit-lease.png)
 
-**What it does now.** The chain stays linear; the deployment stops writing for a while.
+**What an operator sees.** Writes 503 while reads succeed, and
+`Could not acquire the audit chain lock within 10s. The append is refused so the chain cannot fork.`
+The holder is the oldest in-flight write; `X-Correlation-Id` identifies it. `GET
+/api/audit-logs/verify` still returns `isValid: true`, because nothing was written.
 
-The lease is `SET audit:chain-lock <token> PX 30000 NX`, renewed every 10 s
-(`max(lease/3, 250 ms)`) by a background task on the lease object. Three cases:
-
-- **The process dies.** The renewal task dies with it and the key expires within 30 s. The
-  writer's uncommitted rows roll back with its connection. Nothing was consumed: no sequence
-  number, no hash link. The next writer reads the head and seals the next link.
-- **The process is alive but blocked** (a hung `SaveChanges`, a lock wait on SQL). The renewal
-  task keeps the lease alive indefinitely. Every other governance write in the deployment spins
-  in `AcquireAsync` for `AuditChainAcquireTimeoutSeconds` (10 s) and then fails with
-  `DistributedStateUnavailableException`, which surfaces as a 503. This is the bad case: one
-  stuck request blocks every audit-bearing write in the deployment for as long as it is stuck.
-- **The renewal fails once.** The task logs `Failed to renew the audit chain lock lease` and
-  returns without retrying. If the lease then lapses under the live writer, a second writer can
-  enter the same sequence; the unique index on `AuditLogs.SequenceNumber` rejects one commit and
-  that write fails with a 503 rather than forking the chain.
-
-A writer that notices it lost the lease logs
-`The audit chain lock lease was lost while held; another instance may now be writing the chain`
-and carries on, because it cannot undo work already sent to the database. The database is what
-protects the chain at that point, not the lease.
-
-**How you detect it.** Writes failing with 503 while reads succeed, and log lines containing
-`Could not acquire the audit chain lock within 10s. The append is refused so the chain cannot
-fork.` Correlate the first occurrence with a slow request in the same window: the lease holder
-is the request that has been open longest. `GET /api/audit-logs/verify` will still return
-`isValid: true`, because nothing was written.
-
-**How you recover.** If the holder died, wait up to 30 s; it clears itself. If the holder is
-hung, find it: the stuck request is the one with the oldest `X-Correlation-Id` in the log and a
-write that never completed. Cancel it (client disconnect aborts the request, which cancels the
-token and releases the lease in `EfUnitOfWork`'s `finally`), or restart the instance. Do not
-delete `audit:chain-lock` by hand unless you are certain no writer is mid-transaction: deleting
-it removes the only thing serialising appends.
-
----
+**What to do.** If the holder died, wait up to 30 s. If it is hung, find it and cancel it (a client
+disconnect cancels the request, which cancels the token and releases the lease in the unit of work's
+`finally`) or restart the instance. Do not delete `audit:chain-lock` by hand unless you are certain
+no writer is mid-transaction: it is the only thing serialising appends.
 
 ## 10. The database is unreachable
 
-**What it does now.** Almost everything stops, and it stops cleanly, because the transaction is
-the unit of work and there is no second write target.
+**What fails.** SQL Server.
+
+**What it does.** Almost everything stops, and it stops cleanly, because the transaction is the unit
+of work and there is no second write target.
 
 | Surface | Behaviour |
 | --- | --- |
-| Governance writes | 500 (`An unexpected error occurred`). The transaction never opens or rolls back; no partial state, no orphan audit row, no orphan outbox row. |
-| Reads | 500 for endpoints that touch SQL. |
-| `POST /api/auth/login` | 500 (Identity reads the user row). |
-| Authenticated requests | 401 **if** the revocation answer is not cached in Redis and the SQL fallback throws, because `OnTokenValidated` fails the token. 200-then-500 if Redis has the version and the handler is what fails. |
-| `AccessExpiryService` | Cycle throws, is caught, `expiry_worker` reports Degraded with the error, the loop continues on its 1-hour interval. |
-| `OutboxProcessor` | Cycle throws, is caught (`Outbox cycle failed`), loop continues every 5 s. |
-| `/health/ready` | `database: Unhealthy`. |
-| Startup | `Database.MigrateAsync()` throws and the process exits. A restart loop is expected until SQL returns. |
+| Governance writes | 500. The transaction never opens or rolls back: no partial state, no orphan audit row, no orphan outbox row |
+| Reads | 500 for anything that touches SQL |
+| `POST /api/auth/login` | 500, Identity reads the user row |
+| Authenticated requests | 401 if the revocation answer is not cached in shared state and the SQL fallback throws. 200 then 500 if the store answered and the handler is what fails |
+| `AccessExpiryService` | cycle throws, is caught, `expiry_worker` reports Degraded, the loop continues on its 1-hour interval |
+| `OutboxProcessor` | cycle throws, is caught (`Outbox cycle failed`), loop continues every 5 s |
+| `/health/ready` | `database: Unhealthy` |
+| Startup | `Database.MigrateAsync()` throws and the process exits. A crash loop is expected until SQL returns |
 
-**How you detect it.** `database: Unhealthy` on `/health/ready`, 500s, and
-`Database connectivity check failed` in the log. If the symptom is 401s instead, Redis is
-healthy and the revocation cache is doing its job; check whether the 401 body is
-`Revocation state is unavailable` in the log rather than a normal revocation.
+**What an operator sees.** `database: Unhealthy`, 500s, `Database connectivity check failed` in the
+log. If the symptom is 401s instead, shared state is healthy and the revocation cache is doing its
+job: check whether the log says `Revocation state is unavailable`.
 
-**How you recover.** Restore SQL Server. The outbox drains by itself once the database is
-reachable, which is the whole point of writing the row in the same transaction: there is no
-in-memory queue to lose, and no compensating action to take. Anything that failed during the
-outage was never accepted, so there is nothing to reconcile.
-
----
+**What to do.** Restore SQL Server. The outbox drains by itself once the database is back, which is
+the whole point of writing the row in the same transaction: there is no in-memory queue to lose and
+nothing to reconcile. Anything that failed during the outage was never accepted.
 
 ## 11. A provisioning target is down, or answers 200 and applies nothing
 
-The change is an outbox row before it is an HTTP call, so an outage delays the work rather than
-losing it. The handler throws on a failed target, the processor reschedules with the usual
-exponential backoff (2s, 4s, 8s, 16s), and after five attempts the message is dead-lettered and
-stays visible for replay. No delivery receipt is written on a failed attempt, so the retry really
-retries; each target that already accepted its change recorded the event's idempotency key on its
-link row, so the retry skips it.
+**What fails.** A SCIM target, which is a downstream system this product does not control.
 
-A target that accepts a write and does not apply it is not an outage and cannot be detected by a
-status code. The handler reads every write back and records what the target said, so the link row
-shows the pre-write state; `POST /api/provisioning/targets/{id}/reconcile` reports it as
-`GroupMembershipMissing` or `MissingInTarget` with the intended and actual values. Reconciliation
-does not correct it: the operator's answer is a resync for that person, which enqueues the same
-outbox message with a fresh key.
+**What it does.** The change is an outbox row before it is an HTTP call, so an outage delays the
+work instead of losing it. The handler throws when a target fails, the processor reschedules with the
+usual backoff, and after 5 attempts the message is dead-lettered where an operator can see it. No
+delivery receipt is written on a failed attempt, so the retry really retries; each target that
+already accepted its change recorded the event's idempotency key on its link row, so the retry skips
+it. Every create looks the person up by `userName` first, so a target that already holds them is
+adopted rather than duplicated, which covers the lost-response case a receipt cannot.
 
-What you see: `accessdesk_outbox_pending` rising, `ProvisioningFailed` audit entries naming the
-target and the error, and a non-zero `lastDriftCount` on the target row.
+A target that accepts a write and does not apply it is not an outage and cannot be seen in a status
+code. The handler reads every write back and records what the target actually said. A reconciliation
+pass reports the difference as `MissingInTarget`, `UnexpectedlyActive`, `UnexpectedlyDisabled`,
+`GroupMembershipMissing` or `GroupMembershipUnexpected`, with the intended and actual values.
+
+**What an operator sees.** `accessdesk_outbox_lag_seconds` rising, `ProvisioningFailed` audit rows
+naming the target and the error, and findings from
+`POST /api/provisioning/targets/{id}/reconcile`. Reconciliation never writes to the target: silently
+correcting would destroy the evidence of how the two systems diverged.
+
+**What to do.** Fix the target, then replay the dead letter, or resync one person with
+`POST /api/provisioning/targets/{id}/identities/{userId}/resync`, which enqueues a fresh message with
+a new key.
+
+## 12. The expiry worker cannot expire a grant
+
+**What fails.** One grant cannot be moved from `Approved` to `Expired`.
+
+**What it does.** The worker runs every hour in every instance. It claims each candidate with a
+row-version-guarded update (5-minute claim), so two instances cannot expire the same grant. It then
+retries that one item 3 times, 150 ms and 300 ms apart, in its own scope. A concurrency conflict is
+treated as "someone else moved it" and is not a failure. If all 3 attempts fail, the claim is
+released so the next cycle retries, and the item is counted as dead-lettered.
+
+**What an operator sees.** `expiry_worker: Degraded` with `lastBatchDeadLetterCount > 0`, the error
+in `lastError`, and `accessdesk_expiry_failures` climbing. The grant stays `Approved` and the person
+keeps the access until a later cycle succeeds, which is the part that matters: a failed expiry is an
+access that outlives its end date.
+
+**What to do.** Read the worker log for the request id and the exception. If the row is wedged (a
+row-version conflict that never clears), inspect it directly and expire it through the normal
+administrative path rather than an `UPDATE` on `Status`. Deleting the row is not a fix: the audit
+chain keeps the grant's history and loses its end.
+
+## 13. The mail relay is down
+
+**What fails.** SMTP.
+
+**What it does.** Email delivery is an outbox handler. A failed send throws, the message is retried
+with backoff, and after 5 attempts it is dead-lettered. Notifications are a different handler on the
+same message and still commit, so the in-app notification arrives while the email does not. Nothing
+in the governance path waits on SMTP: an approval does not fail because the relay is down.
+
+`SmtpHealthCheck` opens a TCP connection with a 500 ms budget and reports Degraded, never Unhealthy.
+Email is a side channel, not a dependency.
+
+**What an operator sees.** `smtp: Degraded`, connection warnings from the email handler, and
+eventually dead letters whose `EventType` is `EmailDispatchRequested`.
+
+**What to do.** Restore the relay, then replay the dead letters. Note the duplicate risk from entry
+5: a crash between a successful send and the receipt commit repeats one email, because SMTP has no
+idempotency key.
 
 ## Where this degrades badly
 
-Short list, in order of how much I would worry about it in production:
+Ordered by how much it should worry an operator.
 
-1. **A hung writer holds the audit chain lock for every other writer.** Availability of
-   governance writes is coupled to the slowest in-flight write. No fencing token, no forced
-   lease break.
-2. **A stopped outbox processor is caught, but only by readiness.** No metric carries the
-   heartbeat, so an alerting stack that watches `/metrics` and not `/health/ready` still misses
-   it. There is no leader election and no separate worker to check.
-3. **Revocation writes fail closed with a 503 and nothing retries them.** The retry hint is
-   honest, but the work itself is not queued: a leaver whose version bump failed after commit
-   needs an operator, not a retry loop.
-4. **The leaver path publishes the session markers late and incompletely.** The version bump
-   after commit is the only thing closing the window, and it is the one call that can fail after
-   the work is committed.
-5. **Replay detection needs the store to finish its job.** It refuses the attacker but cannot
-   complete the account lockdown without Redis.
-6. **No external audit sink.** Tamper evidence is only as good as the database's own
-   permissions.
-7. **Manual dead-letter replay is unaudited.** The recovery path leaves no trace in `AuditLogs`.
+1. **A hung writer holds the chain lock for the whole deployment.** Availability of every governance
+   write is coupled to the slowest in-flight write. No fencing token, no forced break.
+2. **A revocation whose publish failed is invisible for up to 24 hours.** The rows are right and the
+   other instances do not look at them while a cached version entry exists. Deleting the key is the
+   manual fix and nothing automates it.
+3. **A stopped processor is caught only by readiness.** No metric carries the heartbeat, so a stack
+   that alerts on `/metrics` and not on `/health/ready` misses it.
+4. **The expiry worker runs hourly.** A grant that should have ended at 09:05 can stand until 10:00,
+   and a grant that fails stands until the next cycle after that.
+5. **No external audit sink.** Tamper evidence is only as good as the database's permissions.
+6. **Manual dead-letter replay is unaudited.** The endpoint is audited; the `UPDATE` in the runbook
+   is not, and it is the one you reach for when the API is down.
