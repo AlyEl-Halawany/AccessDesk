@@ -79,6 +79,36 @@ public sealed class InMemoryOutboxStore : IOutboxStore
         await _db.SaveChangesAsync(ct);
     }
 
+    public async Task<OutboxMessage?> FindAsync(long messageId, CancellationToken ct = default) =>
+        await _db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId, ct);
+
+    public async Task<IReadOnlyList<OutboxMessage>> GetDeadLetteredAsync(int limit, CancellationToken ct = default)
+    {
+        if (limit <= 0)
+            return [];
+
+        return await _db.OutboxMessages
+            .AsNoTracking()
+            .Where(m => m.Status == OutboxMessageStatus.DeadLettered)
+            .OrderByDescending(m => m.DeadLetteredAt)
+            .ThenByDescending(m => m.Id)
+            .Take(limit)
+            .ToListAsync(ct);
+    }
+
+    public async Task<bool> ReplayDeadLetterAsync(long messageId, DateTime now, CancellationToken ct = default)
+    {
+        var tracked = await _db.OutboxMessages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        if (tracked is null)
+            return false;
+
+        if (!tracked.Replay(now))
+            return false;
+
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task<OutboxStatistics> GetStatisticsAsync(DateTime now, CancellationToken ct = default)
     {
         var pending = await _db.OutboxMessages.CountAsync(m => m.Status == OutboxMessageStatus.Pending, ct);
