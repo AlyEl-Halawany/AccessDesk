@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Observability;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Common;
 using AccessDesk.Domain.Entities;
@@ -79,6 +81,48 @@ public class OutboxCorrelationTests
 
         result.Processed.Should().Be(1);
         seenByHandler.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Delivery_is_a_child_of_the_trace_that_queued_the_message()
+    {
+        const string traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        const string parentSpanId = "00f067aa0ba902b7";
+
+        _store.Seed(OutboxMessage.Create(
+            EventType,
+            "{}",
+            Start,
+            Start,
+            correlationId: "corr-42",
+            traceParent: $"00-{traceId}-{parentSpanId}-01"));
+
+        var captured = new List<Activity>();
+        using var listener = TracingBehaviorTests.Listen(captured, AccessDeskActivitySources.Outbox);
+
+        await Processor(new CorrelationContextAccessor(), new RecordingOutboxHandler("test", EventType))
+            .RunCycleAsync();
+
+        captured.Should().ContainSingle();
+        captured[0].TraceId.ToHexString().Should().Be(traceId, "the trace is the one the request started");
+        captured[0].ParentSpanId.ToHexString().Should().Be(parentSpanId);
+        captured[0].GetTagItem(AccessDeskActivitySources.CorrelationTagName).Should().Be("corr-42");
+        captured[0].GetTagItem("outbox.event_type").Should().Be(EventType);
+    }
+
+    [Fact]
+    public async Task A_message_queued_without_a_trace_still_gets_a_span()
+    {
+        _store.Seed(OutboxMessage.Create(EventType, "{}", Start, Start, correlationId: "corr-43"));
+
+        var captured = new List<Activity>();
+        using var listener = TracingBehaviorTests.Listen(captured, AccessDeskActivitySources.Outbox);
+
+        await Processor(new CorrelationContextAccessor(), new RecordingOutboxHandler("test", EventType))
+            .RunCycleAsync();
+
+        captured.Should().ContainSingle();
+        captured[0].TraceId.Should().NotBe(default(ActivityTraceId));
     }
 
     private OutboxProcessor Processor(ICorrelationContext correlation, params IOutboxHandler[] handlers)

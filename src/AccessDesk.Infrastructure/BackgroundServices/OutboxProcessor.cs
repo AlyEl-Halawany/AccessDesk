@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Observability;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 
@@ -186,6 +188,10 @@ public class OutboxProcessor : BackgroundService
             ? null
             : _correlation.BeginScope(message.CorrelationId);
 
+        // The delivery is a child of the request that queued it, so one trace spans the decision
+        // and its side effect even though they happened minutes and threads apart.
+        using var activity = StartDeliveryActivity(message);
+
         // A fresh scope per message: a handler that leaves its context in a bad state cannot
         // affect the next message in the batch.
         using var scope = _scopeFactory.CreateScope();
@@ -222,6 +228,7 @@ public class OutboxProcessor : BackgroundService
         }
         catch (Exception ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             await store.MarkFailedAsync(message, ex.Message, _clock(), _options.RetryPolicy, ct);
             _metrics.RecordOutboxFailed();
 
@@ -239,6 +246,33 @@ public class OutboxProcessor : BackgroundService
                 message.Id, message.EventType, message.AttemptCount + 1, _options.RetryPolicy.MaxAttempts);
             return OutboxOutcome.Failed;
         }
+    }
+
+    /// <summary>
+    /// A consumer span per message. It is parented to the trace recorded on the row when the
+    /// message was queued, so the collector shows one trace for the whole decision rather than
+    /// a request trace that ends at the commit.
+    /// </summary>
+    private static Activity? StartDeliveryActivity(OutboxMessage message)
+    {
+        var name = "outbox " + message.EventType;
+
+        var activity = !string.IsNullOrWhiteSpace(message.TraceParent)
+                       && ActivityContext.TryParse(message.TraceParent, null, out var parent)
+            ? AccessDeskActivitySources.OutboxSource.StartActivity(name, ActivityKind.Consumer, parent)
+            : AccessDeskActivitySources.OutboxSource.StartActivity(name, ActivityKind.Consumer);
+
+        if (activity is null)
+            return null;
+
+        activity.SetTag("outbox.message_id", message.Id);
+        activity.SetTag("outbox.event_type", message.EventType);
+        activity.SetTag("outbox.attempt", message.AttemptCount + 1);
+
+        if (message.CorrelationId is { Length: > 0 } correlationId)
+            activity.SetTag(AccessDeskActivitySources.CorrelationTagName, correlationId);
+
+        return activity;
     }
 
     private async Task TryReleaseAsync(IOutboxStore store, OutboxMessage message)

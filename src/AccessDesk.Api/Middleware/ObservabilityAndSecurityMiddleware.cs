@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Serilog.Context;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Observability;
 using AccessDesk.Infrastructure.Services;
 
 namespace AccessDesk.Api.Middleware;
@@ -14,7 +15,7 @@ public class CorrelationAndMetricsMiddleware
     private const int MaxCorrelationIdLength = 64;
 
     /// <summary>Tag that carries the id on every span the request produces.</summary>
-    public const string CorrelationTagName = "correlation.id";
+    public const string CorrelationTagName = AccessDeskActivitySources.CorrelationTagName;
 
     private readonly RequestDelegate _next;
     private readonly IAccessDeskMetrics _metrics;
