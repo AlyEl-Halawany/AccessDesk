@@ -87,6 +87,9 @@ positive signs the user out and is visible and recoverable, while a missed repla
 
 ## Revocation that every instance sees
 
+![Token revocation across two instances](diagrams/revocation.png)
+
+
 Two keys in shared state (`IDistributedStateStore`, Redis in deployment) decide whether an
 access token is still good:
 

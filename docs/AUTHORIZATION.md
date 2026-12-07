@@ -23,6 +23,10 @@ place.
 A decision is a pure function of the principal and the resource facts. That is why the whole rule
 set can be asserted in a table with no web host and no database.
 
+The path from submission to grant, including the two separation-of-duties outcomes:
+
+![Approval and separation of duties](diagrams/approval.png)
+
 ## The rules
 
 Every `AccessAction` has exactly one policy; a test fails if one is missing.

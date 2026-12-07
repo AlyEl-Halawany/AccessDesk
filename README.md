@@ -10,6 +10,12 @@ and a background worker that pushes changes into downstream systems over SCIM.
 
 ![Request state machine](docs/diagrams/request-state.png)
 
+A request moves through manager approval, then owner approval, and can be flagged for a security
+review instead when a separation-of-duties rule matches. `docs/diagrams/src` holds the Graphviz
+source for every diagram, so they can be regenerated rather than redrawn.
+
+![Deployment topology](docs/diagrams/topology.png)
+
 ## What you need
 
 | Thing | Version | Why |
