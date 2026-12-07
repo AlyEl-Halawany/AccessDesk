@@ -1,6 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { useDecideReviewItem, useMyReviewItems, useReviewCampaigns, useStartCampaign } from '../api/hooks';
-import type { ReviewCampaign, ReviewItem } from '../api/types';
+import {
+  useApplications,
+  useBulkDecide,
+  useCampaign,
+  useCloseCampaign,
+  useDecideReviewItem,
+  useMyReviewItems,
+  useReopenCampaign,
+  useReviewCampaigns,
+  useStartCampaign,
+} from '../api/hooks';
+import type { ReviewCampaign, ReviewItem, ReviewScope } from '../api/types';
 import { Dialog } from '../components/Dialog';
 import { Badge, Empty, Kv, Meter, Notice, PageHead, SectionHead, Skeleton } from '../components/kit';
 import { useAuth } from '../auth/AuthContext';
@@ -20,6 +30,10 @@ export const AccessReviewsPage: React.FC = () => {
   const { data: items } = useMyReviewItems(true);
   const decide = useDecideReviewItem();
   const start = useStartCampaign();
+  const { data: applications } = useApplications();
+  const bulk = useBulkDecide();
+  const closeCampaign = useCloseCampaign();
+  const reopenCampaign = useReopenCampaign();
 
   const [pending, setPending] = useState<{ review: ReviewItem; confirm: boolean } | null>(null);
   const [note, setNote] = useState('');
@@ -28,6 +42,12 @@ export const AccessReviewsPage: React.FC = () => {
   const [startOpen, setStartOpen] = useState(false);
   const [campaignName, setCampaignName] = useState('');
   const [dueInDays, setDueInDays] = useState(14);
+  const [scope, setScope] = useState<ReviewScope>('AllActiveGrants');
+  const [scopeApplicationId, setScopeApplicationId] = useState('');
+  const [revokeOnNonResponse, setRevokeOnNonResponse] = useState(true);
+  const [bulkPending, setBulkPending] = useState<boolean | null>(null);
+  const [campaignAction, setCampaignAction] = useState<'close' | 'reopen' | null>(null);
+  const [campaignError, setCampaignError] = useState('');
 
   const groups = useMemo(() => {
     const list: { title: string; items: Item[] }[] = [];
@@ -48,6 +68,10 @@ export const AccessReviewsPage: React.FC = () => {
   const flat = groups.flatMap((group) => group.items);
   const { index, setIndex } = useListKeys(flat.length, (i) => setIndex(i));
   const selected = flat[Math.min(index, Math.max(0, flat.length - 1))];
+  const openCampaignId = selected?.kind === 'campaign' && isAdmin ? selected.campaign.id : null;
+  const { data: campaignDetail } = useCampaign(openCampaignId);
+  const outstanding = (campaignDetail?.items ?? []).filter((item) => item.decision === null).map((item) => item.id);
+
 
   const submitDecision = async () => {
     if (!pending) return;
@@ -267,7 +291,75 @@ export const AccessReviewsPage: React.FC = () => {
               {selected.campaign.isCompleted && (
                 <div style={{ marginTop: 'var(--s3)' }}>
                   <Badge tone="ok">closed {formatDate(selected.campaign.completedAt)}</Badge>
+                  {selected.campaign.closureReason && <p className={s.panelFoot}>{selected.campaign.closureReason}</p>}
                 </div>
+              )}
+
+              {isAdmin && (
+                <>
+                  <div className={s.panelRule} />
+                  {selected.campaign.isCompleted ? (
+                    <div className={s.actions}>
+                      <button
+                        type="button"
+                        className={s.btn}
+                        onClick={() => {
+                          setCampaignError('');
+                          setCampaignAction('reopen');
+                        }}
+                        data-testid="reopen-campaign"
+                      >
+                        Reopen campaign
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <p className={s.panelBody}>
+                        {outstanding.length > 0
+                          ? `${outstanding.length} item(s) in this campaign have no decision yet.`
+                          : 'Every item in this campaign has a decision.'}
+                      </p>
+                      <div className={s.actions}>
+                        <button
+                          type="button"
+                          className={s.btn}
+                          disabled={outstanding.length === 0 || bulk.isPending}
+                          onClick={() => {
+                            setCampaignError('');
+                            setBulkPending(true);
+                          }}
+                          data-testid="bulk-confirm"
+                        >
+                          Confirm all outstanding
+                        </button>
+                        <button
+                          type="button"
+                          className={`${s.btn} ${s.btnDanger}`}
+                          disabled={outstanding.length === 0 || bulk.isPending}
+                          onClick={() => {
+                            setCampaignError('');
+                            setBulkPending(false);
+                          }}
+                          data-testid="bulk-revoke"
+                        >
+                          Revoke all outstanding
+                        </button>
+                        <button
+                          type="button"
+                          className={s.btn}
+                          onClick={() => {
+                            setCampaignError('');
+                            setCampaignAction('close');
+                          }}
+                          data-testid="close-campaign"
+                        >
+                          Close campaign
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {campaignError && <p className={s.error}>{campaignError}</p>}
+                </>
               )}
             </div>
           ) : (
@@ -330,10 +422,22 @@ export const AccessReviewsPage: React.FC = () => {
             <button
               type="button"
               className={`${s.btn} ${s.btnPrimary}`}
-              disabled={start.isPending || campaignName.trim().length < 3}
+              disabled={
+                start.isPending ||
+                campaignName.trim().length < 3 ||
+                (scope === 'Application' && !scopeApplicationId)
+              }
               onClick={async () => {
-                await start.mutateAsync({ name: campaignName.trim(), dueInDays });
+                await start.mutateAsync({
+                  name: campaignName.trim(),
+                  dueInDays,
+                  scope,
+                  applicationId: scope === 'Application' ? Number(scopeApplicationId) : null,
+                  managerId: null,
+                  revokeOnNonResponse,
+                });
                 setCampaignName('');
+                setScopeApplicationId('');
                 setStartOpen(false);
               }}
               data-testid="create-campaign"
@@ -363,6 +467,138 @@ export const AccessReviewsPage: React.FC = () => {
             ))}
           </select>
         </label>
+        <label className={s.field}>
+          <span className={s.label}>Scope</span>
+          <select
+            className={s.select}
+            value={scope}
+            onChange={(event) => setScope(event.target.value as ReviewScope)}
+            data-testid="campaign-scope"
+          >
+            <option value="AllActiveGrants">Every active grant</option>
+            <option value="Application">One application</option>
+            <option value="Manager">One manager's team</option>
+          </select>
+        </label>
+        {scope === 'Application' && (
+          <label className={s.field}>
+            <span className={s.label}>Application</span>
+            <select
+              className={s.select}
+              value={scopeApplicationId}
+              onChange={(event) => setScopeApplicationId(event.target.value)}
+              data-testid="campaign-application"
+            >
+              <option value="">Choose an application</option>
+              {(applications ?? []).map((application) => (
+                <option key={application.id} value={application.id}>
+                  {application.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className={s.field}>
+          <span className={s.label}>At close</span>
+          <select
+            className={s.select}
+            value={revokeOnNonResponse ? 'revoke' : 'keep'}
+            onChange={(event) => setRevokeOnNonResponse(event.target.value === 'revoke')}
+            data-testid="campaign-revoke-non-response"
+          >
+            <option value="revoke">Revoke what nobody answered for</option>
+            <option value="keep">Keep undecided grants</option>
+          </select>
+        </label>
+      </Dialog>
+
+      <Dialog
+        open={bulkPending !== null}
+        onClose={() => setBulkPending(null)}
+        title={bulkPending ? 'Confirm every outstanding item' : 'Revoke every outstanding item'}
+        eyebrow={bulkPending ? 'Keeps each grant to its expiry' : 'Ends each grant now'}
+        testId="bulk-dialog"
+        actions={
+          <>
+            <button type="button" className={s.btn} onClick={() => setBulkPending(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`${s.btn} ${bulkPending ? s.btnPrimary : s.btnDanger}`}
+              disabled={bulk.isPending}
+              onClick={async () => {
+                if (selected?.kind !== 'campaign') return;
+                try {
+                  await bulk.mutateAsync({
+                    campaignId: selected.campaign.id,
+                    itemIds: outstanding,
+                    confirm: bulkPending === true,
+                    note: 'Bulk decision from the campaign panel.',
+                  });
+                  setBulkPending(null);
+                } catch {
+                  setCampaignError('The bulk decision did not go through. Try again.');
+                  setBulkPending(null);
+                }
+              }}
+              data-testid="commit-bulk"
+            >
+              {bulk.isPending ? 'Committing…' : bulkPending ? `Confirm ${outstanding.length}` : `Revoke ${outstanding.length}`}
+            </button>
+          </>
+        }
+      >
+        <p>
+          {bulkPending
+            ? `${outstanding.length} grant(s) are confirmed and keep running until their expiry.`
+            : `${outstanding.length} grant(s) end immediately and the revocation is written to the audit chain.`}
+        </p>
+      </Dialog>
+
+      <Dialog
+        open={campaignAction !== null}
+        onClose={() => setCampaignAction(null)}
+        title={campaignAction === 'close' ? 'Close campaign' : 'Reopen campaign'}
+        eyebrow={campaignAction === 'close' ? 'Undecided items become non-response' : 'Prior decisions are kept'}
+        testId="campaign-action-dialog"
+        actions={
+          <>
+            <button type="button" className={s.btn} onClick={() => setCampaignAction(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`${s.btn} ${campaignAction === 'close' ? s.btnDanger : s.btnPrimary}`}
+              disabled={closeCampaign.isPending || reopenCampaign.isPending}
+              onClick={async () => {
+                if (selected?.kind !== 'campaign') return;
+                try {
+                  if (campaignAction === 'close') {
+                    await closeCampaign.mutateAsync({ campaignId: selected.campaign.id, reason: 'ClosedByAdministrator' });
+                  } else {
+                    await reopenCampaign.mutateAsync({ campaignId: selected.campaign.id, reselect: true });
+                  }
+                  setCampaignAction(null);
+                } catch {
+                  setCampaignError('The campaign did not change state. Try again.');
+                  setCampaignAction(null);
+                }
+              }}
+              data-testid="commit-campaign-action"
+            >
+              {campaignAction === 'close' ? 'Close campaign' : 'Reopen campaign'}
+            </button>
+          </>
+        }
+      >
+        <p>
+          {campaignAction === 'close'
+            ? selected?.kind === 'campaign' && selected.campaign.revokeOnNonResponse
+              ? `Closing revokes the ${outstanding.length} item(s) nobody answered for. Each affected person is notified once.`
+              : 'Closing stops the campaign. Undecided items stay undecided.'
+            : 'Reopening keeps every decision already made and adds any grant that appeared since, so a second round continues this campaign rather than starting a new one.'}
+        </p>
       </Dialog>
     </div>
   );

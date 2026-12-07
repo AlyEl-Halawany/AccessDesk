@@ -12,6 +12,7 @@ public class ApplicationUserConfiguration : IEntityTypeConfiguration<Application
         builder.Property(u => u.LastName).HasMaxLength(100).IsRequired();
         builder.Property(u => u.ExternalProvider).HasMaxLength(64);
         builder.Property(u => u.ExternalSubject).HasMaxLength(256);
+        builder.Property(u => u.TrustBoundary).HasConversion<string>().HasMaxLength(20).IsRequired();
 
         // One external subject maps to one local account. Filtered so the many local-only
         // accounts (both columns null) do not collide.

@@ -62,6 +62,30 @@ verification endpoint reports the first broken link. This detects accidental or 
 modification; a privileged database operator can rewrite a complete chain. External immutable
 retention is needed for stronger evidence.
 
+## Provisioning, risk and certification
+
+Three subsystems sit beside the request workflow and share its outbox and audit chain.
+
+**Provisioning.** `ProvisioningTarget` binds one application to one SCIM 2.0 endpoint and access
+group; `ProvisionedIdentity` is the link ledger, one row per person per target, holding the
+target's own id, the last operation and its idempotency key, what the target last reported, and
+the last failure. Lifecycle changes become plans (`ProvisioningPlanner`) and are applied by
+`ProvisioningOutboxHandler` over the existing outbox: create user, deactivate, add and remove
+group membership, each followed by a read-back. `ProvisioningReconciler` compares intended state
+against what the target holds and reports findings; it never writes. `HttpScimClient` is the only
+code that speaks HTTP to a target.
+
+**Risk.** `RiskScorer` turns five inputs into a score out of 100 and a band, returning every
+factor with the input it read and the points it contributed. `SecurityController` reads the
+candidates, the held grants, the SoD rules, the last session per person and the account creation
+dates, then scores in memory, so the order is reproducible from recorded inputs and nothing reads
+a clock inside the scorer.
+
+**Certification.** `AccessReview` carries its scope, its closure reason and a reopen count;
+`AccessReviewItem` carries the decision. A campaign can be closed with items outstanding, where
+`RevokeOnNonResponse` turns silence into revocation of the underlying grant, and reopened without
+losing a decision. Bulk decisions authorize every item before writing any.
+
 ## Verification
 
 See [Testing](TESTING.md) for the tiers, the engines behind them, and what each one cannot prove.

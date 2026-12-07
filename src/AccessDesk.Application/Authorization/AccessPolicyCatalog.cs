@@ -269,5 +269,55 @@ public sealed class AccessPolicyCatalog : IAccessPolicyCatalog
                 new AnyRoleRequirement(
                     "Only a security administrator can see or end another person's sessions.",
                     Roles.SecurityAdmin)));
+
+        // --- Certification campaign lifecycle ---------------------------------------
+        // Opening a campaign, closing one with items outstanding, and reopening one are the same
+        // standing: whoever can start the round decides when it ends. Closing is named separately
+        // from starting because it can revoke access on non-response, which is a different act
+        // from asking the question.
+        yield return new AccessPolicy(
+            AccessAction.CloseReviewCampaign,
+            "Only a security administrator closes a certification campaign, including one that " +
+            "still has undecided items.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can close a certification campaign.",
+                    Roles.SecurityAdmin)));
+
+        yield return new AccessPolicy(
+            AccessAction.ReopenReviewCampaign,
+            "Only a security administrator reopens a closed campaign. Reopening keeps every " +
+            "decision already made.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can reopen a certification campaign.",
+                    Roles.SecurityAdmin)));
+
+        // --- Security queue and downstream provisioning ------------------------------
+        yield return new AccessPolicy(
+            AccessAction.ViewSecurityQueue,
+            "Only a security administrator sees the risk-ordered queue across every grant.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can see the security queue.",
+                    Roles.SecurityAdmin)));
+
+        yield return new AccessPolicy(
+            AccessAction.ManageProvisioningTargets,
+            "Only a security administrator connects, disables or reconciles a downstream target. " +
+            "A target is a path out of the product into another system, so it takes the same " +
+            "standing that manages applications.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can manage provisioning targets.",
+                    Roles.SecurityAdmin)));
     }
 }

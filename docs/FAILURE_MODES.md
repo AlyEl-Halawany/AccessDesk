@@ -568,6 +568,25 @@ outage was never accepted, so there is nothing to reconcile.
 
 ---
 
+## 11. A provisioning target is down, or answers 200 and applies nothing
+
+The change is an outbox row before it is an HTTP call, so an outage delays the work rather than
+losing it. The handler throws on a failed target, the processor reschedules with the usual
+exponential backoff (2s, 4s, 8s, 16s), and after five attempts the message is dead-lettered and
+stays visible for replay. No delivery receipt is written on a failed attempt, so the retry really
+retries; each target that already accepted its change recorded the event's idempotency key on its
+link row, so the retry skips it.
+
+A target that accepts a write and does not apply it is not an outage and cannot be detected by a
+status code. The handler reads every write back and records what the target said, so the link row
+shows the pre-write state; `POST /api/provisioning/targets/{id}/reconcile` reports it as
+`GroupMembershipMissing` or `MissingInTarget` with the intended and actual values. Reconciliation
+does not correct it: the operator's answer is a resync for that person, which enqueues the same
+outbox message with a fresh key.
+
+What you see: `accessdesk_outbox_pending` rising, `ProvisioningFailed` audit entries naming the
+target and the error, and a non-zero `lastDriftCount` on the target row.
+
 ## Where this degrades badly
 
 Short list, in order of how much I would worry about it in production:

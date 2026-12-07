@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Identity;
+using AccessDesk.Domain.Enums;
 using AccessDesk.Domain.Events;
 using AccessDesk.Domain.Exceptions;
 
@@ -39,6 +40,13 @@ public class ApplicationUser : IdentityUser<int>, IHasDomainEvents
     public string? ExternalSubject { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// The trust boundary this person belongs to. An employee is internal; a contractor with a
+    /// partner account is not. A grant that crosses from this boundary to the application's is
+    /// scored as riskier, because it moves access between trust levels.
+    /// </summary>
+    public TrustBoundary TrustBoundary { get; set; } = TrustBoundary.Internal;
 
     // Navigation
     public ICollection<ApplicationUser> DirectReports { get; set; } = new List<ApplicationUser>();

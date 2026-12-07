@@ -12,6 +12,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
+using AccessDesk.Application.Provisioning;
 using AccessDesk.Domain.Entities;
 using AccessDesk.Domain.Interfaces;
 using AccessDesk.Infrastructure.BackgroundServices;
@@ -20,6 +21,7 @@ using AccessDesk.Infrastructure.HealthChecks;
 using AccessDesk.Infrastructure.Observability;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Persistence.Repositories;
+using AccessDesk.Infrastructure.Provisioning;
 using AccessDesk.Infrastructure.Services;
 
 namespace AccessDesk.Infrastructure;
@@ -212,6 +214,15 @@ public static class InfrastructureServiceExtensions
         services.AddScoped<INotificationRepository, NotificationRepository>();
         services.AddScoped<IUserDirectory, UserDirectory>();
         services.AddScoped<IAccessReviewRepository, AccessReviewRepository>();
+
+        // --- Downstream provisioning (SCIM 2.0) ---
+        // The target's token is resolved by name from configuration, so no credential is stored
+        // with the target row. The HTTP client is typed, so its timeout and handler pool are
+        // managed by the factory rather than by each message.
+        services.Configure<ScimSettings>(configuration.GetSection(ScimSettings.SectionName));
+        services.AddSingleton<IScimCredentialResolver, ConfigurationScimCredentialResolver>();
+        services.AddHttpClient<IScimClient, HttpScimClient>();
+        services.AddScoped<IProvisioningStore, EfProvisioningStore>();
 
         // --- Application Services ---
         services.AddScoped<TokenService>();

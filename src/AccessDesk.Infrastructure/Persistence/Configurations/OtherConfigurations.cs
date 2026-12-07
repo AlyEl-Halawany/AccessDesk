@@ -52,8 +52,11 @@ public class AccessReviewConfiguration : IEntityTypeConfiguration<AccessReview>
         builder.ToTable("AccessReviews");
 
         builder.Property(r => r.Name).HasMaxLength(200).IsRequired();
+        builder.Property(r => r.Scope).HasConversion<string>().HasMaxLength(30).IsRequired();
+        builder.Property(r => r.ClosureReason).HasMaxLength(40);
         builder.Ignore(r => r.IsCompleted);
         builder.Ignore(r => r.IsOverdue);
+        builder.Ignore(r => r.AcceptsDecisions);
 
         builder.HasOne(r => r.InitiatedBy)
             .WithMany()

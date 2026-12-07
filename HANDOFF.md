@@ -119,3 +119,5 @@ stateDiagram-v2
 ## Working agreement for future AI agents
 
 - Always read `AGENTS.md` and `HANDOFF.md` before making changes, and update both files regularly as you complete milestones or uncover new issues.
+
+- `dotnet test AccessDesk.slnx` (governance domain at scale, branch `feat/domain-scale` rebased onto `b906943`, no SQL Server, no Redis): 223 unit tests and 116 integration tests passed, 7 skipped (3 SQL Server, 4 Redis). The work adds 20 unit and 5 integration tests over the `b906943` baseline of 203 and 111, plus the SCIM suite's 9. The Playwright job needs an API and a SQL Server, so it was not run on this host; `npm ci`, `npm run typecheck` and `npm run build` were run and pass.

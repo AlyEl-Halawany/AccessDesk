@@ -50,5 +50,17 @@ public enum AccessAction
     RunJmlOperation,
 
     /// <summary>May this principal see and end other people's sessions?</summary>
-    AdministerSessions
+    AdministerSessions,
+
+    /// <summary>May this principal close a certification campaign with items still outstanding?</summary>
+    CloseReviewCampaign,
+
+    /// <summary>May this principal reopen a closed certification campaign?</summary>
+    ReopenReviewCampaign,
+
+    /// <summary>May this principal see the risk-ordered security queue?</summary>
+    ViewSecurityQueue,
+
+    /// <summary>May this principal connect or retire a downstream provisioning target?</summary>
+    ManageProvisioningTargets
 }

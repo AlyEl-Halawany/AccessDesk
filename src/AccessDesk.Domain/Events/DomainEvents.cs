@@ -24,6 +24,7 @@ public sealed record RequestSubmittedEvent(
 public sealed record RequestApprovedEvent(
     int RequestId,
     int RequesterId,
+    int ApplicationId,
     int ApproverId,
     bool IsFinalOwnerApproval,
     RequestStatus NewStatus,
