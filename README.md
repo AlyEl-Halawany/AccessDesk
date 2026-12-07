@@ -8,13 +8,27 @@ and a background worker that pushes changes into downstream systems over SCIM.
 
 .NET 10 API, SQL Server, React SPA, Redis for the state that has to agree across instances.
 
+![The signed-in product: an employee's home screen](docs/screenshots/dashboard.png)
+
+*An employee's home screen. Four grants end inside the next week, each carrying the date it ends;
+the panel on the right is one of them, read from the record.*
+
+Every screenshot in this README is the SPA at this commit, captured by
+`npm run capture:screenshots` against `frontend/e2e/mock-api.mjs`, the in-memory stand-in the
+browser tests use. The people, applications and dates in the pictures are that fixture's: close to
+the seeded database described below, not the same rows.
+
 ![Request state machine](docs/diagrams/request-state.png)
 
 A request moves through manager approval, then owner approval, and can be flagged for a security
 review instead when a separation-of-duties rule matches. `docs/diagrams/src` holds the Graphviz
 source for every diagram, so they can be regenerated rather than redrawn.
 
-![Deployment topology](docs/diagrams/topology.png)
+![Approval and separation of duties](docs/diagrams/approval.png)
+
+*A blocking rule refuses the request before a row exists. An advisory one saves it as
+`FlaggedForReview` for a security administrator to clear or reject. Each approval step has its own
+policy path, and the picture shows what that path refuses as well as what it allows.*
 
 ## What you need
 
@@ -32,6 +46,11 @@ the code.
 ## Run it, path A: everything in Compose
 
 Four containers: SQL Server, Redis, MailHog, the API. A fifth serves the built SPA.
+
+![Deployment topology](docs/diagrams/topology.png)
+
+*What each container talks to. The note is the scale-out rule: a second API container needs Redis
+for revocation, rate-limit counters and the audit-chain lease.*
 
 ```bash
 git clone https://github.com/AlyEl-Halawany/AccessDesk.git
@@ -57,6 +76,11 @@ One thing that will look wrong: the `api` container reports `unhealthy` forever.
 runs `curl`, and the `aspnet:10.0` runtime image does not ship `curl`. The API is fine; the check
 is broken. Nothing gates on it. Fixing it means installing `curl` in the image or switching the
 probe to a .NET one-liner, and it has not been done.
+
+![The sign-in screen](docs/screenshots/login.png)
+
+*The development accounts at the bottom fill the form with a seeded account. They are compiled out
+of a production build, and the screen says so underneath them.*
 
 ## Run it, path B: API and SPA on the host
 
@@ -126,6 +150,13 @@ Seeded besides the users:
 - Two requests. Charlie has a `PendingManager` request for GitHub Enterprise Write, waiting on
   Alice. Charlie also holds an approved Jira Read grant that expires 365 days after it was created.
 
+![The catalogue and the separation-of-duties rules](docs/screenshots/applications.png)
+
+*The catalogue as a security administrator sees it: what each application holds, who owns it, and
+which combinations one person may not hold at once. The fixture behind these screenshots has five
+applications and three rules, two of them blocking; the seeder above creates six applications and
+one advisory rule.*
+
 ## What working looks like
 
 ```bash
@@ -135,6 +166,11 @@ curl -s localhost:5201/health/ready | jq '.status, (.checks[] | {name, status})'
 Expect `Healthy` overall once SQL Server is up, with `database`, `outbox`, `audit_chain` and
 `expiry_worker` healthy, `distributed_state` degraded (no Redis), and `smtp` degraded (no MailHog).
 Both degradations are expected on a single instance and neither stops governance work.
+
+![Submitting a request](docs/screenshots/new-request.png)
+
+*Application, level, days, and the justification both approvers read. The column on the right says
+who decides next, and the date the access ends if it is approved.*
 
 Then, in the SPA:
 
@@ -147,8 +183,64 @@ Then, in the SPA:
 5. Sign in as `charlie@accessdesk.dev`. My access now lists Jira Read and GitHub Enterprise Write,
    each with an expiry date.
 
+![The manager's approval inbox](docs/screenshots/approval-inbox.png)
+
+*Step 2, on Alice's side: Charlie's GitHub request, five hours in the queue, with the status, the
+justification and the date the grant would end. Approving sends it to the application owner.*
+
+![The owner's approval inbox](docs/screenshots/approval-inbox-owner.png)
+
+*Step 3, on the owner's side. A request arrives here only once a manager has approved it; this one,
+Evan Support's Salesforce CRM Read, is waiting on the owner, who grants it until the date on the
+request.*
+
+![The audit log](docs/screenshots/audit-log.png)
+
+*Step 4. The log with the chain verified across all 64 records the fixture holds. Records 60 to 62
+are one request: submitted, approved by manager, approved by owner. The panel on the right is a
+single record, with its hash and the hash of the record before it.*
+
+![My access](docs/screenshots/my-access.png)
+
+*Step 5. Every grant this account holds, the date each one ends, and the justification it was
+approved on. Nothing here is permanent, and the record stays after the access ends.*
+
 If step 2 refuses with "You do not have access to this request", you are signed in as somebody who
 is not Charlie's manager. The policy layer answers that question about the row, not about your role.
+
+![The authorization decision path](docs/diagrams/authz-decision.png)
+
+*Why that refusal is about the row rather than about your role. A decision is a pure function of
+the caller and a snapshot of the row's facts, and the two refusals are different answers: 403 when
+the caller has no standing on the resource, 400 when the workflow forbids the act whoever asks.*
+
+## Lifecycle, certification and provisioning
+
+Three subsystems sit beside the request workflow and share its outbox and audit chain. The
+lifecycle console runs the joiner, mover and leaver events, and each one changes access in a
+different way: a mover takes nothing away, it puts every grant the person holds in front of their
+new manager as a review.
+
+![Joiner, mover and leaver](docs/diagrams/jml-lifecycle.png)
+
+![The lifecycle console](docs/screenshots/lifecycle.png)
+
+*The directory the events run from: each person's manager, roles and state, with the two actions a
+security administrator takes on a row. The note under the table is what each event does.*
+
+A certification asks a reviewer to confirm that a grant is still needed. Confirming keeps it to its
+expiry date; revoking ends the access immediately and writes the revocation to the chain.
+
+![Access reviews](docs/screenshots/access-reviews.png)
+
+*A reviewer's queue: the grants assigned to them with the date the campaign closes, the record for
+one of them, and the campaigns still running underneath.*
+
+Provisioning is the only part that leaves the building. A `ProvisioningTarget` binds one
+application to one SCIM 2.0 endpoint and access group, and every lifecycle change becomes a plan
+applied over the outbox, so a target that is down delays the work instead of losing it.
+
+![The provisioning path](docs/diagrams/scim-provisioning.png)
 
 ## Production readiness
 
@@ -173,6 +265,27 @@ every approved and flagged request into memory on each call.
 | 100x grants | the security queue | five queries and an in-memory score over every approved and flagged request |
 | any load, one hung write | every governance write | the lease is renewed while the holder is stuck, so it never expires |
 
+Three of the claims above have a picture.
+
+![The transactional outbox](docs/diagrams/outbox.png)
+
+*A notification is a row written in the same transaction as the state change, and the processor
+polls for it. The diagram also carries the two ways it goes wrong: a handler that throws and is
+retried with backoff, and a message that is dead-lettered and has to be replayed by a security
+administrator.*
+
+![The audit chain lease](docs/diagrams/audit-lease.png)
+
+*Two writers and one lease. A writer that dies releases the key within 30 seconds; a writer that is
+alive but stuck holds it, which is the last row of the load table: every governance write waits ten
+seconds and then answers 503.*
+
+![Revocation across instances](docs/diagrams/revocation.png)
+
+*The rows commit first and the markers are published after, so the durable answer exists even if
+the store never hears about the change. The next request from that user, on any instance, reads the
+marker, or the row on a miss.*
+
 `docs/KNOWN_LIMITATIONS.md` has the full list in severity order, each with what it would take to fix.
 
 ## Where the rest of it is written down
@@ -184,7 +297,7 @@ every approved and flagged request into memory on each call.
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | the same thing arranged by symptom, for someone on call |
 | [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) | what is mocked, what is unproven, what a security review finds first |
 | [docs/adr/](docs/adr/) | one file per decision, with the options that were rejected and what each cost |
-| [docs/diagrams/](docs/diagrams/) | the six diagrams, as SVG and PNG, with the Graphviz sources next to them |
+| [docs/diagrams/](docs/diagrams/) | the nine diagrams, as SVG and PNG, with the Graphviz sources next to them |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | assets, trust boundaries, and the threats this design makes possible |
 | [docs/TESTING.md](docs/TESTING.md) | what each test tier proves, and which claims need a real SQL Server or Redis |
 | [docs/MULTI_INSTANCE.md](docs/MULTI_INSTANCE.md) | the shared-state model, operation by operation |
