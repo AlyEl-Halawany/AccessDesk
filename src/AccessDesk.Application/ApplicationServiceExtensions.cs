@@ -6,6 +6,7 @@ using AccessDesk.Application.Common.Behaviors;
 using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Application.Common.Outbox.Handlers;
+using AccessDesk.Application.Provisioning;
 
 namespace AccessDesk.Application;
 
@@ -25,6 +26,13 @@ public static class ApplicationServiceExtensions
         services.AddScoped<IOutboxHandler, GovernanceMetricsOutboxHandler>();
         services.AddScoped<IOutboxHandler, NotificationOutboxHandler>();
         services.AddScoped<IOutboxHandler, EmailOutboxHandler>();
+
+        // Provisioning rides the same outbox. It is registered here rather than beside the
+        // lifecycle controllers so that a change raised anywhere - an approval, an expiry, a
+        // leaver - reaches the targets without that caller having to know provisioning exists.
+        services.AddScoped<IOutboxHandler, ProvisioningOutboxHandler>();
+        services.AddScoped<ProvisioningReconciler>();
+
         services.AddScoped<OutboxHandlerDispatcher>();
 
         // Resource-aware authorization: one catalogue of rules, one stateless engine. Both are
