@@ -1,0 +1,232 @@
+# Alert rules for AccessDesk.
+#
+# One rule per failure mode an operator has to act on, and each rule names the entry in
+# docs/FAILURE_MODES.md it corresponds to. The labels carry that entry so an alert that fires at
+# 3am arrives with the paragraph that explains it.
+#
+# Load with:
+#   rule_files:
+#     - /etc/prometheus/accessdesk.rules.yml
+#
+# The readiness rules need a blackbox_exporter probing /health/ready; Prometheus cannot scrape a
+# health endpoint's status code directly. The probe job is in docs/prometheus.yml.
+groups:
+  - name: accessdesk-outbox
+    rules:
+      - alert: AccessDeskOutboxLagHigh
+        # FAILURE_MODES.md entry 3: delivery continues, just late.
+        expr: accessdesk_outbox_lag_seconds > 300
+        for: 10m
+        labels:
+          severity: warning
+          failure_mode: outbox-lag
+        annotations:
+          summary: "Outbox delivery is more than five minutes behind"
+          description: >-
+            The oldest undelivered outbox message is {{ $value }}s old. Side effects are late,
+            not lost. If the number is falling, wait; if it is flat, read LastError on the
+            oldest rows. See docs/RUNBOOK.md section 5.
+          runbook_url: "docs/RUNBOOK.md#5-outbox-lag-stopped-processor-dead-letters"
+
+      - alert: AccessDeskOutboxLagCritical
+        # FAILURE_MODES.md entry 3, past the point where "late" is the honest word.
+        expr: accessdesk_outbox_lag_seconds > 1800
+        for: 5m
+        labels:
+          severity: critical
+          failure_mode: outbox-stopped
+        annotations:
+          summary: "Outbox delivery has stopped, not slowed"
+          description: >-
+            The oldest undelivered outbox message is {{ $value }}s old, past the critical
+            threshold readiness uses. Readiness should be failing on the same instance.
+          runbook_url: "docs/RUNBOOK.md#5-outbox-lag-stopped-processor-dead-letters"
+
+      - alert: AccessDeskOutboxProcessorStopped
+        # FAILURE_MODES.md entry 4: nothing delivered, almost every in-product signal healthy.
+        expr: |
+          sum(rate(accessdesk_outbox_processed_total[30m])) == 0
+          and
+          accessdesk_outbox_lag_seconds > 0
+        for: 15m
+        labels:
+          severity: critical
+          failure_mode: outbox-processor-stopped
+        annotations:
+          summary: "The outbox processor has delivered nothing for 30 minutes while work is pending"
+          description: >-
+            No message has been processed in half an hour and the oldest pending message is
+            {{ $value }}s old. The table is the state: check MAX(ProcessedAt) and restart the
+            instance that should be processing.
+          runbook_url: "docs/RUNBOOK.md#5-outbox-lag-stopped-processor-dead-letters"
+
+      - alert: AccessDeskOutboxDeadLettered
+        # FAILURE_MODES.md entry 5: a poison message.
+        expr: increase(accessdesk_outbox_dead_lettered_total[15m]) > 0
+        labels:
+          severity: warning
+          failure_mode: outbox-dead-letter
+        annotations:
+          summary: "An outbox message was dead-lettered"
+          description: >-
+            {{ $value }} message(s) used every retry and will not be tried again. Fix the cause
+            before replaying: replaying into the same broken handler burns the budget again.
+          runbook_url: "docs/RUNBOOK.md#a-poison-message"
+
+  - name: accessdesk-audit
+    rules:
+      - alert: AccessDeskAuditChainBroken
+        # FAILURE_MODES.md entry 7 and THREAT_MODEL.md T14: integrity, not availability.
+        expr: increase(accessdesk_audit_chain_breaks_total[1h]) > 0
+        labels:
+          severity: critical
+          failure_mode: audit-chain-break
+        annotations:
+          summary: "The audit hash chain failed verification"
+          description: >-
+            A verification found the chain broken at a known sequence number. This is not an
+            availability incident: compare brokenAtSequenceNumber against backups or the SIEM
+            export and treat it as tampering. Do not "fix" the chain.
+          runbook_url: "docs/RUNBOOK.md#6-audit-chain"
+
+      - alert: AccessDeskAuditChainAppendsFailing
+        # FAILURE_MODES.md entry 9: the lease is held and not released, so writes fail closed.
+        expr: |
+          sum(rate(accessdesk_http_requests_total{status="503"}[5m])) > 0
+          and
+          on() sum(rate(accessdesk_http_requests_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+          failure_mode: audit-chain-lease
+        annotations:
+          summary: "Governance writes are being refused with 503"
+          description: >-
+            Shared state is unreachable or the audit chain lease is held by a writer that is not
+            releasing it. Reads keep working, which is the signature. Find the oldest in-flight
+            write by its X-Correlation-Id.
+          runbook_url: "docs/RUNBOOK.md#the-chain-lock-is-stuck"
+
+  - name: accessdesk-shared-state
+    rules:
+      - alert: AccessDeskSharedStateOutage
+        # FAILURE_MODES.md entry 1: one store, five failure modes.
+        expr: sum(rate(accessdesk_ratelimit_store_outages_total[5m])) > 0
+        labels:
+          severity: warning
+          failure_mode: shared-state-outage
+        annotations:
+          summary: "Rate limiting cannot reach the shared store"
+          description: >-
+            Login and refresh fail closed, the write and global limits fail open, and audit
+            appends fail closed. Expect 429s on sign-in and 503s on governance writes.
+          runbook_url: "docs/RUNBOOK.md#3-redis-is-unreachable"
+
+      - alert: AccessDeskRateLimitRejectionsSpiking
+        # FAILURE_MODES.md entry 1c and THREAT_MODEL.md T1: credential guessing.
+        expr: sum(rate(accessdesk_ratelimit_rejections_total{reason="over_limit"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          failure_mode: rate-limit-rejections
+        annotations:
+          summary: "Callers are being rate limited at {{ $value }} rejections/s"
+          description: >-
+            Sustained refusals mean either a credential-guessing attempt or a client retry loop.
+            The policy label says which budget: login and auth-refresh protect a credential,
+            api-write and global shed load.
+          runbook_url: "docs/RUNBOOK.md#1-first-sixty-seconds-of-any-incident"
+
+      - alert: AccessDeskAuthFailuresSpiking
+        # THREAT_MODEL.md T1, seen from the authentication side rather than the limiter.
+        expr: |
+          sum by (reason) (rate(accessdesk_auth_failures_total{reason="invalid_credentials"}[5m])) > 1
+        for: 10m
+        labels:
+          severity: warning
+          failure_mode: auth-failures
+        annotations:
+          summary: "Password sign-in is failing at {{ $value }}/s"
+          description: >-
+            Either a guessing campaign that is under the rate limit or users locked out by one.
+            Correlate with accessdesk_ratelimit_rejections_total before assuming an attack.
+          runbook_url: "docs/RUNBOOK.md#8-security-events"
+
+      - alert: AccessDeskActiveSessionsCollapsed
+        # FAILURE_MODES.md entry 1a: a wave of 401s looks exactly like a mass logout.
+        expr: delta(accessdesk_sessions_active[15m]) < -10
+        for: 10m
+        labels:
+          severity: warning
+          failure_mode: mass-logout
+        annotations:
+          summary: "Active sessions dropped by {{ $value }} in fifteen minutes"
+          description: >-
+            A mass logout is what a revocation outage looks like from outside. Check
+            /health/ready and the log for "Revocation state is unavailable" before believing a
+            user report of being signed out.
+          runbook_url: "docs/RUNBOOK.md#7-database-unreachable"
+
+  - name: accessdesk-availability
+    rules:
+      - alert: AccessDeskErrorRateHigh
+        # FAILURE_MODES.md entry 10: the database is unreachable, or a write path is failing.
+        expr: |
+          sum(rate(accessdesk_http_requests_total{status=~"5.."}[5m]))
+            /
+          sum(rate(accessdesk_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: critical
+          failure_mode: error-rate
+        annotations:
+          summary: "More than 5% of requests are failing with 5xx"
+          description: >-
+            {{ $value | humanizePercentage }} of requests returned a server error for ten
+            minutes. Check /health/ready for database, distributed_state, outbox and
+            audit_chain, then the log for the exception class.
+          runbook_url: "docs/RUNBOOK.md#1-first-sixty-seconds-of-any-incident"
+
+      - alert: AccessDeskReadinessFailing
+        # FAILURE_MODES.md entry 1f: the probe that decides whether this instance gets traffic.
+        expr: probe_success{job="accessdesk-ready"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          failure_mode: readiness
+        annotations:
+          summary: "Readiness has been failing for five minutes"
+          description: >-
+            The instance cannot do the work it is being asked to do, or a load balancer has
+            stopped sending it any. Liveness stays green during a Redis or database outage on
+            purpose; readiness is the one that matters.
+          runbook_url: "docs/RUNBOOK.md#1-first-sixty-seconds-of-any-incident"
+
+      - alert: AccessDeskReadinessFlapping
+        # The same probe, changing its mind: usually a lease or a store on the edge.
+        expr: changes(probe_success{job="accessdesk-ready"}[15m]) > 6
+        for: 0m
+        labels:
+          severity: warning
+          failure_mode: readiness
+        annotations:
+          summary: "Readiness changed state {{ $value }} times in fifteen minutes"
+          description: >-
+            Flapping readiness takes instances in and out of rotation and turns one failure into
+            intermittent errors for users. Look for a dependency that is timing out rather than
+            down.
+          runbook_url: "docs/RUNBOOK.md#1-first-sixty-seconds-of-any-incident"
+
+      - alert: AccessDeskNoScrape
+        # A process that stopped is not an absence of failures.
+        expr: up{job="accessdesk-api"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          failure_mode: availability
+        annotations:
+          summary: "Prometheus cannot scrape the API"
+          description: >-
+            No metrics for five minutes: the process is down, or the scrape path is broken.
+            Every counter on this page is frozen at its last value, not at zero.
+          runbook_url: "docs/RUNBOOK.md#1-first-sixty-seconds-of-any-incident"

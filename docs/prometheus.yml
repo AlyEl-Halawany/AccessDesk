@@ -1,8 +1,46 @@
 global:
   scrape_interval: 15s
 
+# The alert rules. Each one names the failure mode it corresponds to in its labels and
+# annotations; see accessdesk.rules.yml.
+rule_files:
+  - /etc/prometheus/accessdesk.rules.yml
+
 scrape_configs:
   - job_name: accessdesk-api
     metrics_path: /metrics
     static_configs:
       - targets: ["api:8080"]
+
+  # Readiness is a status code, not a metric, so Prometheus cannot scrape it directly. The
+  # blackbox exporter turns it into probe_success, which is what the readiness alerts read.
+  # Without this job, AccessDeskReadinessFailing and AccessDeskReadinessFlapping never fire.
+  - job_name: accessdesk-ready
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["http://api:8080/health/ready"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # Liveness, kept separate on purpose: an instance that is alive but not ready is a different
+  # alert from one that is gone.
+  - job_name: accessdesk-live
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["http://api:8080/health/live"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
