@@ -17,6 +17,7 @@ using AccessDesk.Domain.Interfaces;
 using AccessDesk.Infrastructure.BackgroundServices;
 using AccessDesk.Infrastructure.Distributed;
 using AccessDesk.Infrastructure.HealthChecks;
+using AccessDesk.Infrastructure.Observability;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Persistence.Repositories;
 using AccessDesk.Infrastructure.Services;
@@ -110,7 +111,9 @@ public static class InfrastructureServiceExtensions
         services.AddSingleton<PrometheusMetricsCollector>();
         services.AddSingleton<ExpiryWorkerState>();
         services.AddSingleton<OutboxWorkerState>();
+        services.AddSingleton<AuditChainState>();
         services.Configure<OutboxProcessingOptions>(configuration.GetSection(OutboxProcessingOptions.SectionName));
+        services.Configure<ObservabilityOptions>(configuration.GetSection(ObservabilityOptions.SectionName));
 
         services.AddHealthChecks()
             .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live"])
@@ -118,6 +121,7 @@ public static class InfrastructureServiceExtensions
             .AddCheck<DistributedStateHealthCheck>("distributed_state", tags: ["ready"])
             .AddCheck<ExpiryWorkerHealthCheck>("expiry_worker", tags: ["ready"])
             .AddCheck<OutboxHealthCheck>("outbox", tags: ["ready"])
+            .AddCheck<AuditChainHealthCheck>("audit_chain", tags: ["ready"])
             .AddCheck<SmtpHealthCheck>("smtp", failureStatus: HealthStatus.Degraded, tags: ["ready"]);
 
         // --- JWT Authentication ---
@@ -154,8 +158,11 @@ public static class InfrastructureServiceExtensions
                     var tvClaim = context.Principal?.FindFirstValue(TokenService.TokenVersionClaim);
                     var sidClaim = context.Principal?.FindFirstValue(TokenService.SessionIdClaim);
 
+                    var metrics = context.HttpContext.RequestServices.GetRequiredService<IAccessDeskMetrics>();
+
                     if (!int.TryParse(subClaim, out var userId) || !int.TryParse(tvClaim, out var tokenVersion))
                     {
+                        metrics.RecordAuthFailure("malformed_claims");
                         context.Fail("Malformed token claims.");
                         return;
                     }
@@ -176,18 +183,21 @@ public static class InfrastructureServiceExtensions
                         // Fail closed: a token whose revocation state cannot be checked is not
                         // accepted, and the outage shows up as 401s rather than as revoked
                         // tokens being honoured.
+                        metrics.RecordAuthFailure("revocation_unavailable");
                         context.Fail("Revocation state is unavailable; the token cannot be validated.");
                         return;
                     }
 
                     if (tokenVersion < state.MinimumTokenVersion)
                     {
+                        metrics.RecordAuthFailure("token_revoked");
                         context.Fail("Access token has been revoked.");
                         return;
                     }
 
                     if (sessionId is not null && !state.SessionActive)
                     {
+                        metrics.RecordAuthFailure("session_ended");
                         context.Fail("The session this token belongs to has ended.");
                     }
                 }

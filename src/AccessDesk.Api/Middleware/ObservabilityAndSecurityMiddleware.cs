@@ -17,9 +17,9 @@ public class CorrelationAndMetricsMiddleware
     public const string CorrelationTagName = "correlation.id";
 
     private readonly RequestDelegate _next;
-    private readonly PrometheusMetricsCollector _metrics;
+    private readonly IAccessDeskMetrics _metrics;
 
-    public CorrelationAndMetricsMiddleware(RequestDelegate next, PrometheusMetricsCollector metrics)
+    public CorrelationAndMetricsMiddleware(RequestDelegate next, IAccessDeskMetrics metrics)
     {
         _next = next;
         _metrics = metrics;
@@ -50,8 +50,15 @@ public class CorrelationAndMetricsMiddleware
             finally
             {
                 sw.Stop();
+
+                // The scrape itself is not traffic: counting it would make every dashboard
+                // that scrapes show a request rate for a user nobody made.
                 if (!context.Request.Path.StartsWithSegments("/metrics"))
-                    _metrics.RecordHttpRequest(context.Response.StatusCode, sw.Elapsed.TotalMilliseconds);
+                    _metrics.RecordHttpRequest(
+                        context.Request.Method,
+                        RouteTemplate(context),
+                        context.Response.StatusCode,
+                        sw.Elapsed.TotalSeconds);
             }
         }
     }
@@ -61,6 +68,22 @@ public class CorrelationAndMetricsMiddleware
     /// one. A 32 hex character id is what a W3C trace id looks like, so the id handed back can
     /// be used as one, and an operator holding a log line holds the trace.
     /// </summary>
+    /// <summary>
+    /// The route pattern the request matched (<c>api/requests/{id:int}</c>), not the path. A
+    /// label per request id would be one series per request, which is a scrape that grows
+    /// without bound and an alert that never fires on the sum.
+    /// </summary>
+    private static string RouteTemplate(HttpContext context)
+    {
+        if (context.GetEndpoint() is RouteEndpoint endpoint
+            && endpoint.RoutePattern.RawText is { Length: > 0 } pattern)
+        {
+            return pattern;
+        }
+
+        return context.GetEndpoint() is null ? "unmatched" : "unnamed";
+    }
+
     private static string ResolveCorrelationId(HttpContext context)
     {
         var supplied = context.Request.Headers[CorrelationHeader].FirstOrDefault();

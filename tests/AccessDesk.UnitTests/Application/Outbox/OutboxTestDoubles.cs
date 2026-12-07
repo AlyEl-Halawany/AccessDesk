@@ -172,4 +172,11 @@ internal sealed class RecordingMetrics : IAccessDeskMetrics
     public void RecordOutboxFailed(int count = 1) => Failed += count;
     public void RecordOutboxDeadLettered(int count = 1) => DeadLettered += count;
     public void RecordOutboxLag(TimeSpan lag) => LastLag = lag;
+
+    public void RecordHttpRequest(string method, string routeTemplate, int statusCode, double elapsedSeconds) { }
+    public void RecordAuthFailure(string reason) { }
+    public void RecordRateLimitRejection(string policy, string reason) { }
+    public void RecordRateLimitStoreOutage(string policy, bool failedClosed) { }
+    public void RecordAuditChainVerification(bool isValid) { }
+    public void SetActiveSessions(long count) { }
 }

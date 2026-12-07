@@ -13,10 +13,23 @@ public sealed class OutboxWorkerState
 {
     private readonly object _gate = new();
 
+    /// <summary>When this process started, so "never ran" can be told from "has not run yet".</summary>
+    public DateTime CreatedAt { get; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// True when a processor is registered in this process. A readiness probe must not report
+    /// a stopped processor in a host that never had one: the test host and any deployment that
+    /// moved delivery elsewhere would fail readiness for a reason that is not a failure.
+    /// </summary>
+    public bool ProcessorExpected { get; private set; }
+
     public DateTime? LastRunStartedAt { get; private set; }
     public DateTime? LastSuccessAt { get; private set; }
     public string? LastError { get; private set; }
     public OutboxStatistics Statistics { get; private set; } = OutboxStatistics.Empty;
+
+    /// <summary>Called by the host that registers the processor.</summary>
+    public void ExpectProcessor() => ProcessorExpected = true;
 
     public void MarkStarted()
     {

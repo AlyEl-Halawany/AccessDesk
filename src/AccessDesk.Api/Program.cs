@@ -59,6 +59,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<AccessExpiryService>();
     builder.Services.AddHostedService<OutboxProcessor>();
+
+    // The session count is a database question with its own cadence, so a scrape reads a
+    // published value instead of running a COUNT against the request path's connection pool.
+    builder.Services.AddHostedService<SessionMetricsService>();
 }
 
 builder.Services.AddControllers()
@@ -159,6 +163,11 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+// Start the meter listener before anything is measured. The collector is the listener, and a
+// lazily constructed one would silently drop every measurement taken before the first scrape,
+// which is exactly the window an incident starts in.
+app.Services.GetRequiredService<PrometheusMetricsCollector>();
+
 // First, so every later component (rate limiting, session creation, request logging) sees the
 // client address instead of the proxy's.
 app.UseForwardedHeaders();
@@ -199,6 +208,9 @@ app.MapGet("/metrics", (PrometheusMetricsCollector collector) =>
 
 if (!app.Environment.IsEnvironment("Testing"))
 {
+    // Readiness can only report a stopped processor in a host that was supposed to run one.
+    app.Services.GetRequiredService<OutboxWorkerState>().ExpectProcessor();
+
     var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();
