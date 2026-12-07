@@ -50,5 +50,11 @@ public enum AccessAction
     RunJmlOperation,
 
     /// <summary>May this principal see and end other people's sessions?</summary>
-    AdministerSessions
+    AdministerSessions,
+
+    /// <summary>May this principal see the outbox messages that nothing will deliver again?</summary>
+    ViewOutboxDeadLetters,
+
+    /// <summary>May this principal put a dead-lettered outbox message back in the delivery queue?</summary>
+    ReplayOutboxDeadLetter
 }

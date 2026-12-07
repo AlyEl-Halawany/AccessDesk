@@ -98,5 +98,25 @@ public interface IOutboxStore
     /// <summary>Drops the lease without counting an attempt (graceful shutdown).</summary>
     Task ReleaseAsync(OutboxMessage message, CancellationToken ct = default);
 
+    /// <summary>
+    /// One message by id, tracked by nothing. Used by the replay endpoint to name the message it
+    /// replayed and to tell "no such message" from "not dead-lettered".
+    /// </summary>
+    Task<OutboxMessage?> FindAsync(long messageId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The dead-lettered messages, newest first. Dead letters are the rows nothing will deliver
+    /// again, so this is the operator's work queue after a handler has been fixed.
+    /// </summary>
+    Task<IReadOnlyList<OutboxMessage>> GetDeadLetteredAsync(int limit, CancellationToken ct = default);
+
+    /// <summary>
+    /// Replays one dead-lettered message: status back to Pending, attempt budget and lease
+    /// reset. The update is conditional on the row still being dead-lettered, so two operators
+    /// replaying the same message at once produce one replay, not two.
+    /// </summary>
+    /// <returns>False when the row was not dead-lettered (already replayed or delivered).</returns>
+    Task<bool> ReplayDeadLetterAsync(long messageId, DateTime now, CancellationToken ct = default);
+
     Task<OutboxStatistics> GetStatisticsAsync(DateTime now, CancellationToken ct = default);
 }

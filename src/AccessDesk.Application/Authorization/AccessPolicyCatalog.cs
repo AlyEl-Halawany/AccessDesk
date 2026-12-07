@@ -269,5 +269,29 @@ public sealed class AccessPolicyCatalog : IAccessPolicyCatalog
                 new AnyRoleRequirement(
                     "Only a security administrator can see or end another person's sessions.",
                     Roles.SecurityAdmin)));
+
+        // --- Outbox recovery --------------------------------------------------------
+        // A dead letter is the one place where a side effect that governance already committed
+        // is waiting for a human. Replaying it re-runs the delivery, so the same standing that
+        // runs lifecycle events and reads the audit trail holds it.
+        yield return new AccessPolicy(
+            AccessAction.ViewOutboxDeadLetters,
+            "Only a security administrator sees the outbox messages that will not be delivered again.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can see dead-lettered outbox messages.",
+                    Roles.SecurityAdmin)));
+
+        yield return new AccessPolicy(
+            AccessAction.ReplayOutboxDeadLetter,
+            "Only a security administrator puts a dead-lettered outbox message back in the delivery queue.",
+            new AccessPath(
+                SecurityAdminOnly,
+                "The principal is a security administrator.",
+                new AnyRoleRequirement(
+                    "Only a security administrator can replay a dead-lettered outbox message.",
+                    Roles.SecurityAdmin)));
     }
 }

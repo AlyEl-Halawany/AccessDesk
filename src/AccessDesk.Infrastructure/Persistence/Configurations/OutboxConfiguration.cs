@@ -13,7 +13,14 @@ public class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage
         builder.HasKey(m => m.Id);
         builder.Property(m => m.EventType).HasMaxLength(OutboxMessage.MaxEventTypeLength).IsRequired();
         builder.Property(m => m.Payload).IsRequired();
-        builder.Property(m => m.Status).HasConversion<string>().HasMaxLength(20).IsRequired();
+        // The status is the concurrency token. Every state transition is conditional on the
+        // status the caller read, so a replay (or a processor finishing a row) that races
+        // another writer loses the update instead of overwriting it.
+        builder.Property(m => m.Status)
+            .HasConversion<string>()
+            .HasMaxLength(20)
+            .IsRequired()
+            .IsConcurrencyToken();
         builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
         builder.Property(m => m.LockedBy).HasMaxLength(OutboxMessage.MaxProcessorIdLength);
 

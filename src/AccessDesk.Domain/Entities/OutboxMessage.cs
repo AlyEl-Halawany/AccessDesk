@@ -160,6 +160,37 @@ public class OutboxMessage
         LockedUntil = null;
     }
 
+    /// <summary>
+    /// Puts a dead-lettered message back in the delivery queue after the cause has been fixed.
+    /// <para>
+    /// Everything the claim query looks at is reset together, because a replay that only set
+    /// the status would hand the processor a row it cannot claim (a live lease) or one that
+    /// burns its whole attempt budget on the first failure again. The message keeps its id, so
+    /// the handlers' delivery receipts still recognise it and a partially delivered message
+    /// completes the rest without repeating what already worked.
+    /// </para>
+    /// </summary>
+    /// <returns>
+    /// False when the message is not dead-lettered - already replayed, already delivered, or
+    /// never dead-lettered - so a second replay of the same message is refused rather than
+    /// restarting a message that is in flight.
+    /// </returns>
+    public bool Replay(DateTime now)
+    {
+        if (!IsDeadLettered)
+            return false;
+
+        var at = AsUtc(now);
+        Status = OutboxMessageStatus.Pending;
+        AttemptCount = 0;
+        NextAttemptAt = at;
+        LockedBy = null;
+        LockedUntil = null;
+        LastError = null;
+        DeadLetteredAt = null;
+        return true;
+    }
+
     private static string Truncate(string? error)
     {
         if (string.IsNullOrWhiteSpace(error))
