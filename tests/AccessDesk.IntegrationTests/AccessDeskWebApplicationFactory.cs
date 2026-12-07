@@ -35,6 +35,13 @@ public class AccessDeskWebApplicationFactory : WebApplicationFactory<Program>
         builder.UseSetting("Jwt:Issuer", "AccessDesk");
         builder.UseSetting("Jwt:Audience", "AccessDesk");
 
+        // Every class gets its own in-memory database, but a shared Redis is one namespace and
+        // the seeded users have the same ids in every database. Without this prefix, one class
+        // revoking all sessions for user 6 bumps the token version another class's user 6 is
+        // holding, and that class's fresh token is refused. Isolate the keys the same way the
+        // database is isolated.
+        builder.UseSetting("DistributedState:KeyPrefix", $"accessdesk:test:{_dbName}:");
+
         builder.ConfigureServices(services =>
         {
             // Remove the real SQL Server DbContext and EF Core 9 provider configuration
