@@ -1,0 +1,42 @@
+digraph outbox {
+  graph [rankdir=TB, splines=polyline, nodesep=0.45, ranksep=0.45, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  subgraph cluster_request {
+    label="Request path (one SQL transaction)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    write [label="Governance write\napproval, rejection, expiry, leaver"];
+    row   [label="OutboxMessages row\nStatus = Pending", fillcolor="#e8f0e8"];
+    write -> row [label=" same SaveChanges"];
+  }
+
+  subgraph cluster_worker {
+    label="OutboxProcessor (inside the API process)"; fontsize=10; color="#999999"; style="rounded,dashed";
+    cycle [label="Cycle every 5 s\nclaims up to 20 rows"];
+    claim [label="Claim = conditional UPDATE\nStatus Pending AND due AND lease free\nlease 2 min"];
+    handle [label="Handler for EventType\nreceipt keyed (message id, handler name)"];
+    ok    [label="Status = Processed", fillcolor="#e8f0e8"];
+    retry [label="Status = Pending\nNextAttemptAt = now + 2,4,8,16 s"];
+    dead  [label="Status = DeadLettered\nafter 5 failed attempts", fillcolor="#f6e3e3"];
+  }
+
+  cycle -> claim -> handle;
+  row -> cycle [style=dashed, label=" polled, not pushed"];
+  handle -> ok    [label=" all handlers returned"];
+  handle -> retry [label=" handler threw\nand attempts remain"];
+  retry -> cycle  [style=dashed, label=" next cycle"];
+  handle -> dead  [label=" last attempt threw"];
+
+  degraded [label="readiness: outbox check Degraded\nwhile any dead letter exists", fillcolor="#fdf3e0"];
+  dead -> degraded [style=dotted];
+
+  list   [label="GET /api/outbox/dead-letters\nSecurityAdmin only"];
+  replay [label="POST /api/outbox/dead-letters/{id}/replay\nSecurityAdmin only"];
+  audit  [label="AuditLog: OutboxDeadLetterReplayed\nstatus back to Pending, attempts 0,\nlease and LastError cleared\nclaimable on the next cycle", fillcolor="#e8f0e8"];
+
+  dead -> list [style=dashed];
+  list -> replay [label=" operator fixes\nthe cause first"];
+  replay -> audit [label=" one transaction"];
+
+  replay -> list [style=dotted, color="#aa3333", label=" second replay: 409,\nnothing written"];
+}

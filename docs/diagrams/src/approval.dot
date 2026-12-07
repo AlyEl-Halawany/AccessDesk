@@ -1,0 +1,34 @@
+digraph approval {
+  graph [rankdir=TB, splines=polyline, nodesep=0.45, ranksep=0.4, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.14,0.07"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  submit [label="Employee submits\napplication, level, 1-365 days,\njustification >= 20 chars"];
+  sod    [label="SoD rule matches?" , shape=diamond, style="filled", fillcolor="#fdf3e0", margin="0.02,0.02"];
+  block  [label="Blocking: refused, 400\nAuditLog outcome Blocked\nno request row", fillcolor="#f6e3e3"];
+  flag   [label="Advisory: request saved as\nFlaggedForReview\nSecurityAdmins notified"];
+  clear  [label="SecurityAdmin clears\n(not their own request)"];
+  deny   [label="SecurityAdmin rejects\nreason recorded"];
+  mgr    [label="Manager step: PendingManager\npolicy path ManagerStep"];
+  mgrno  [label="Refused: not the direct manager,\nself-approval, or wrong stage", fillcolor="#f6e3e3"];
+  own    [label="Owner step: PendingOwner\npolicy path OwnerStep"];
+  ownno  [label="Refused: not the application owner,\nself-approval, or wrong stage", fillcolor="#f6e3e3"];
+  grant  [label="Approved: AccessGrantedAt set,\nExpiresAt = granted + duration", fillcolor="#e8f0e8"];
+  outbox [label="Outbox: RequestApprovedEvent\nprovisioning adds the group membership"];
+
+  submit -> sod;
+  sod -> block [label=" yes, IsBlocking"];
+  sod -> flag  [label=" yes, advisory"];
+  sod -> mgr   [label=" no"];
+  flag -> clear [label=" allow"];
+  flag -> deny  [label=" reject"];
+  clear -> mgr;
+  mgr -> mgrno [label=" policy refuses", style=dashed];
+  mgr -> own   [label=" ApproveByManager"];
+  own -> ownno [label=" policy refuses", style=dashed];
+  own -> grant [label=" ApproveByOwner"];
+  grant -> outbox [style=dashed];
+
+  rule [label="One policy catalogue decides every step.\nThe step comes from the matched path,\nnot from the caller's roles.", shape=note, fillcolor="#ffffff", fontsize=10];
+  rule -> mgr [style=dotted, arrowhead=none];
+}
