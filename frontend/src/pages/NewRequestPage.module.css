@@ -1,0 +1,170 @@
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+  gap: var(--s7);
+  padding-top: var(--s5);
+  align-items: start;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  max-width: 620px;
+}
+
+.fieldset {
+  border: 0;
+  padding: 0;
+}
+
+.levels {
+  margin-top: var(--s2);
+  border-top: 1px solid var(--rule);
+}
+
+.level {
+  display: grid;
+  grid-template-columns: 11px 84px minmax(0, 1fr);
+  gap: var(--s3);
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+  color: var(--muted);
+  transition: color var(--t-fast) var(--ease-out);
+}
+
+.level:hover {
+  color: var(--ink);
+}
+
+.levelActive {
+  color: var(--ink);
+}
+
+.marker {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 11px;
+  height: 11px;
+  margin: 0;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  justify-self: center;
+}
+
+.marker:checked {
+  border-color: var(--verified);
+  background: var(--verified);
+  box-shadow: inset 0 0 0 2.5px var(--surface);
+}
+
+.marker:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.levelName {
+  font-size: var(--fs-row);
+  font-family: var(--font-data);
+  letter-spacing: 0.02em;
+}
+
+.levelHint {
+  font-size: var(--fs-small);
+  color: var(--faint);
+  line-height: var(--lh-snug);
+}
+
+.levelActive .levelHint {
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  gap: var(--s2);
+  padding-top: var(--s2);
+}
+
+/* --------------------------------------------------------------- side */
+
+.side {
+  position: sticky;
+  top: calc(var(--bar-h) + var(--nav-h) + var(--s5));
+  border-left: 1px solid var(--rule);
+  padding-left: var(--s5);
+}
+
+.pathList {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--s2);
+}
+
+.pathItem {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: baseline;
+  position: relative;
+  padding: 6px 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.pathItem::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 18px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--rule-strong);
+}
+
+.pathItem:last-child::before {
+  display: none;
+}
+
+.pathDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--rule-strong);
+  justify-self: center;
+  align-self: center;
+}
+
+.pathTime {
+  font-family: var(--font-data);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+}
+
+.sideNote {
+  margin-top: var(--s5);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--rule);
+}
+
+.sideNote p + p {
+  margin-top: 6px;
+}
+
+@media (max-width: 1080px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s5);
+  }
+
+  .side {
+    position: static;
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--rule);
+    padding-top: var(--s4);
+  }
+}

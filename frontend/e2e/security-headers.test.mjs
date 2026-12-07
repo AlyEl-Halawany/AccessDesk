@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -68,10 +68,12 @@ test('the content security policy allows the built app and nothing it does not n
   assert.deepEqual(d.get('object-src'), ["'none'"]);
   assert.deepEqual(d.get('base-uri'), ["'self'"]);
   assert.deepEqual(d.get('connect-src'), ["'self'"]);
-  // Fonts are the one third party the document loads, and inline style attributes are used by
-  // the app and its chart library.
-  assert.deepEqual(d.get('style-src'), ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com']);
-  assert.deepEqual(d.get('font-src'), ["'self'", 'https://fonts.gstatic.com']);
+  // Both typefaces ship with the bundle as subsetted woff2, so the policy names no font host.
+  assert.deepEqual(d.get('style-src'), ["'self'", "'unsafe-inline'"]);
+  assert.deepEqual(d.get('font-src'), ["'self'"]);
+  for (const host of ['fonts.googleapis.com', 'fonts.gstatic.com']) {
+    assert.ok(!csp.includes(host), `the policy must not name ${host}`);
+  }
 });
 
 test('the built bundle has no inline script for the policy to block', () => {
@@ -88,4 +90,19 @@ test('the built bundle has no inline script for the policy to block', () => {
     [],
     'the built index.html must not contain inline script; script-src is \'self\' only',
   );
+});
+
+test('the built app serves its own type and calls no font host', () => {
+  const indexHtml = join(frontendRoot, 'dist', 'index.html');
+  const assets = join(frontendRoot, 'dist', 'assets');
+  if (!existsSync(indexHtml)) {
+    // `npm run build` has not run; the CI job that builds is the one that proves this.
+    return;
+  }
+
+  const html = readFileSync(indexHtml, 'utf8');
+  assert.ok(!/fonts\.(googleapis|gstatic)\.com/.test(html), 'index.html must not reach a font host');
+
+  const woff2 = readdirSync(assets).filter((file) => file.endsWith('.woff2'));
+  assert.ok(woff2.length >= 2, `both families must be emitted as woff2, found ${woff2.length}`);
 });
