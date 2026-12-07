@@ -33,6 +33,46 @@ public class OutboxMessageTests
     }
 
     [Fact]
+    public void Replay_ResetsEveryFieldTheClaimQueryReads()
+    {
+        var message = NewMessage();
+        var policy = new OutboxRetryPolicy(2, TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(5));
+
+        message.TryClaim("processor-a", Now, Lease).Should().BeTrue();
+        message.MarkAttemptFailed("boom", Now, policy);
+        message.TryClaim("processor-a", Now.AddMinutes(1), Lease).Should().BeTrue();
+        message.MarkAttemptFailed("boom", Now.AddMinutes(1), policy);
+        message.IsDeadLettered.Should().BeTrue();
+
+        message.Replay(Now.AddMinutes(5)).Should().BeTrue();
+
+        message.Status.Should().Be(OutboxMessageStatus.Pending);
+        message.AttemptCount.Should().Be(0);
+        message.NextAttemptAt.Should().Be(Now.AddMinutes(5));
+        message.LockedBy.Should().BeNull();
+        message.LockedUntil.Should().BeNull();
+        message.LastError.Should().BeNull();
+        message.DeadLetteredAt.Should().BeNull();
+        message.CanBeClaimed(Now.AddMinutes(5)).Should().BeTrue("the processor has to be able to take it back");
+    }
+
+    [Fact]
+    public void Replay_RefusesAMessageThatIsNotDeadLettered()
+    {
+        var message = NewMessage();
+
+        message.Replay(Now.AddMinutes(1)).Should().BeFalse("a pending message is already in flight");
+
+        message.Status.Should().Be(OutboxMessageStatus.Pending);
+        message.NextAttemptAt.Should().Be(Now, "a refused replay changes nothing");
+
+        message.TryClaim("processor-a", Now, Lease).Should().BeTrue();
+        message.MarkProcessed(Now);
+        message.Replay(Now.AddMinutes(1)).Should().BeFalse("a delivered message must not be redelivered");
+        message.Status.Should().Be(OutboxMessageStatus.Processed);
+    }
+
+    [Fact]
     public void TryClaim_LeasesTheMessageToTheFirstProcessorOnly()
     {
         var message = NewMessage();

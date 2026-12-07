@@ -57,6 +57,19 @@ public class AccessRequest : BaseEntity
 
     public bool HasSodConflict { get; set; } = false;
 
+    /// <summary>
+    /// Identifies the expiry worker holding this grant for expiration; null when unclaimed.
+    /// <para>
+    /// Expiry runs in every instance, so the worker claims a grant with a conditional update
+    /// before it does any work. The claim is what stops two instances expiring the same grant
+    /// twice, and it is a lease so a worker that dies mid-item does not strand the grant.
+    /// </para>
+    /// </summary>
+    public string? ExpiryClaimedBy { get; private set; }
+
+    /// <summary>When the expiry claim lapses and another worker may take the grant.</summary>
+    public DateTime? ExpiryClaimedUntil { get; private set; }
+
     // Navigation
     public ICollection<AuditLog> AuditLogs { get; set; } = new List<AuditLog>();
 
@@ -196,9 +209,41 @@ public class AccessRequest : BaseEntity
             throw new InvalidStateTransitionException("Only approved requests can expire.");
 
         Status = RequestStatus.Expired;
+        ExpiryClaimedBy = null;
+        ExpiryClaimedUntil = null;
         Touch();
 
         AddDomainEvent(new AccessExpiredEvent(Id, RequesterId, ApplicationId, DateTime.UtcNow));
+    }
+
+    /// <summary>
+    /// Take this grant for one expiry worker. Returns false when the grant has already left the
+    /// approved state, or when another worker holds a live claim on it. The caller must save the
+    /// change; the row version makes the save fail for a worker that lost the race.
+    /// </summary>
+    public bool TryClaimForExpiry(string workerId, DateTime now, DateTime claimedUntil)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
+
+        if (Status != RequestStatus.Approved)
+            return false;
+
+        if (ExpiryClaimedUntil is { } heldUntil && heldUntil > now)
+            return false;
+
+        ExpiryClaimedBy = workerId;
+        ExpiryClaimedUntil = claimedUntil;
+        return true;
+    }
+
+    /// <summary>Give a claim back so the next cycle retries the grant instead of waiting for the lease.</summary>
+    public void ReleaseExpiryClaim(string workerId)
+    {
+        if (ExpiryClaimedBy != workerId)
+            return;
+
+        ExpiryClaimedBy = null;
+        ExpiryClaimedUntil = null;
     }
 
     /// <summary>Flag the request because a separation-of-duties conflict was detected.</summary>
