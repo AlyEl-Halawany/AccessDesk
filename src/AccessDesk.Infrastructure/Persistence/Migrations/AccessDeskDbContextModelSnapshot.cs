@@ -42,6 +42,13 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
                     b.Property<int>("DurationDays")
                         .HasColumnType("int");
 
+                    b.Property<string>("ExpiryClaimedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("ExpiryClaimedUntil")
+                        .HasColumnType("datetime2");
+
                     b.Property<bool>("HasSodConflict")
                         .HasColumnType("bit");
 
@@ -546,6 +553,7 @@ namespace AccessDesk.Infrastructure.Persistence.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");

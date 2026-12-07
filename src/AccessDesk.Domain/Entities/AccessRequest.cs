@@ -57,6 +57,19 @@ public class AccessRequest : BaseEntity
 
     public bool HasSodConflict { get; set; } = false;
 
+    /// <summary>
+    /// Identifies the expiry worker holding this grant for expiration; null when unclaimed.
+    /// <para>
+    /// Expiry runs in every instance, so the worker claims a grant with a conditional update
+    /// before it does any work. The claim is what stops two instances expiring the same grant
+    /// twice, and it is a lease so a worker that dies mid-item does not strand the grant.
+    /// </para>
+    /// </summary>
+    public string? ExpiryClaimedBy { get; private set; }
+
+    /// <summary>When the expiry claim lapses and another worker may take the grant.</summary>
+    public DateTime? ExpiryClaimedUntil { get; private set; }
+
     // Navigation
     public ICollection<AuditLog> AuditLogs { get; set; } = new List<AuditLog>();
 
@@ -196,6 +209,8 @@ public class AccessRequest : BaseEntity
             throw new InvalidStateTransitionException("Only approved requests can expire.");
 
         Status = RequestStatus.Expired;
+        ExpiryClaimedBy = null;
+        ExpiryClaimedUntil = null;
         Touch();
 
         AddDomainEvent(new AccessExpiredEvent(Id, RequesterId, ApplicationId, DateTime.UtcNow));
