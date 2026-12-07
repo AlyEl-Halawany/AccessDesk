@@ -24,14 +24,14 @@ const ahead = (days) => iso(now() + days * DAY);
 /* ------------------------------------------------------------------ people */
 
 const people = [
-  { id: 1, fullName: 'Charlie Dev', email: 'charlie@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true },
-  { id: 2, fullName: 'Alice Manager', email: 'alice@accessdesk.dev', password: 'Manager@123!', roles: ['Manager', 'Employee'], managerId: null, isActive: true },
-  { id: 3, fullName: 'Bob Owner', email: 'bob@accessdesk.dev', password: 'Owner@123!', roles: ['AppOwner', 'Employee'], managerId: 2, isActive: true },
-  { id: 4, fullName: 'Dana Security', email: 'admin@accessdesk.dev', password: 'Admin@123!', roles: ['SecurityAdmin', 'Employee'], managerId: null, isActive: true },
-  { id: 5, fullName: 'Diana Analyst', email: 'diana@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true },
-  { id: 6, fullName: 'Ines Costa', email: 'ines@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true },
-  { id: 7, fullName: 'Evan Support', email: 'evan@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true },
-  { id: 8, fullName: 'Noah Bennett', email: 'noah@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: false },
+  { id: 1, fullName: 'Charlie Dev', email: 'charlie@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 3 },
+  { id: 2, fullName: 'Alice Manager', email: 'alice@accessdesk.dev', password: 'Manager@123!', roles: ['Manager', 'Employee'], managerId: null, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 0 },
+  { id: 3, fullName: 'Bob Owner', email: 'bob@accessdesk.dev', password: 'Owner@123!', roles: ['AppOwner', 'Employee'], managerId: 2, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 6 },
+  { id: 4, fullName: 'Dana Security', email: 'admin@accessdesk.dev', password: 'Admin@123!', roles: ['SecurityAdmin', 'Employee'], managerId: null, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 1 },
+  { id: 5, fullName: 'Diana Analyst', email: 'diana@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 22 },
+  { id: 6, fullName: 'Ines Costa', email: 'ines@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 47 },
+  { id: 7, fullName: 'Evan Support', email: 'evan@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: true, trustBoundary: 'Internal', lastActivityDaysAgo: 9 },
+  { id: 8, fullName: 'Noah Bennett', email: 'noah@accessdesk.dev', password: 'Employee@123!', roles: ['Employee'], managerId: 2, isActive: false, trustBoundary: 'Internal', lastActivityDaysAgo: 96 },
 ];
 
 const person = (id) => people.find((p) => p.id === id);
@@ -279,6 +279,241 @@ function viewerFor(req) {
 }
 
 /* -------------------------------------------------------------------------- routes */
+
+/* --------------------------------------------------------- risk scoring */
+
+// Mirrors src/AccessDesk.Domain/Risk/RiskScorer.cs: five whole-point weights that sum to 100,
+// each factor rounded away from zero before the total, so the score the screen shows is the sum
+// of the points it lists. Kept here so the queue's arithmetic is the product's arithmetic.
+const RISK = { privilege: 30, sod: 25, expiry: 15, dormancy: 20, boundary: 10 };
+const RISK_TOTAL = 100;
+const EXPIRY_HORIZON = 365;
+const DORMANCY_HORIZON = 90;
+const BOUNDARY_RANK = { Internal: 0, Partner: 1, Public: 2 };
+
+function riskFactor(key, label, weight, input, normalized, explanation) {
+  const clamped = Math.min(1, Math.max(0, normalized));
+  return { key, label, weight, input, normalized: clamped, points: Math.round(clamped * weight), explanation };
+}
+
+function scoreRisk({ level, sodSeverity, daysToExpiry, daysSinceActivity, userBoundary, applicationBoundary }) {
+  const factors = [];
+
+  const privilegeNorm = level === 'Admin' ? 1 : level === 'Write' ? 0.6 : 0;
+  factors.push(
+    riskFactor(
+      'privilege',
+      'Privilege level',
+      RISK.privilege,
+      level,
+      privilegeNorm,
+      level === 'Admin'
+        ? "Administrative access can change the application's configuration and data."
+        : level === 'Write'
+          ? 'Write access can change data the application holds.'
+          : 'Read access observes data without changing it.',
+    ),
+  );
+
+  const sodNorm = sodSeverity === 'Blocking' ? 1 : sodSeverity === 'Advisory' ? 0.5 : 0;
+  factors.push(
+    riskFactor(
+      'sod',
+      'Separation of duties',
+      RISK.sod,
+      sodSeverity,
+      sodNorm,
+      sodSeverity === 'Blocking'
+        ? 'A blocking rule matches: this grant combines with another the person holds and the pair must not meet in one person.'
+        : sodSeverity === 'Advisory'
+          ? 'An advisory rule matches: this grant combines with another the person holds, and the combination needs a decision.'
+          : 'No active separation-of-duties rule matches this grant.',
+    ),
+  );
+
+  if (daysToExpiry === null) {
+    factors.push(
+      riskFactor('expiry', 'Time to expiry', RISK.expiry, 'no expiry', 1, 'The grant has no expiry date, so nothing ends it without a decision.'),
+    );
+  } else {
+    const days = Math.min(EXPIRY_HORIZON, Math.max(0, daysToExpiry));
+    factors.push(
+      riskFactor(
+        'expiry',
+        'Time to expiry',
+        RISK.expiry,
+        `${daysToExpiry} day(s)`,
+        Math.round((1 - days / EXPIRY_HORIZON) * 10000) / 10000,
+        daysToExpiry <= 0
+          ? 'The grant is past its expiry and should already have lapsed.'
+          : `The grant lapses in ${daysToExpiry} day(s), so its standing exposure is bounded.`,
+      ),
+    );
+  }
+
+  const idle = Math.min(DORMANCY_HORIZON, Math.max(0, daysSinceActivity));
+  factors.push(
+    riskFactor(
+      'dormancy',
+      'Dormancy',
+      RISK.dormancy,
+      `${daysSinceActivity} day(s) idle`,
+      Math.round((idle / DORMANCY_HORIZON) * 10000) / 10000,
+      daysSinceActivity <= 0
+        ? 'The account was used today.'
+        : `The account has not been used for ${daysSinceActivity} day(s); ${DORMANCY_HORIZON} days is treated as fully dormant.`,
+    ),
+  );
+
+  const gap = Math.abs((BOUNDARY_RANK[userBoundary] ?? 0) - (BOUNDARY_RANK[applicationBoundary] ?? 0));
+  factors.push(
+    riskFactor(
+      'boundary',
+      'Trust boundary',
+      RISK.boundary,
+      gap === 0 ? `${userBoundary} to ${applicationBoundary}` : `${userBoundary} to ${applicationBoundary} (${gap} step(s))`,
+      Math.round((gap / 2) * 10000) / 10000,
+      gap === 0
+        ? 'The person and the application sit inside the same trust boundary.'
+        : `The grant crosses from ${userBoundary} to ${applicationBoundary}, moving access between trust levels.`,
+    ),
+  );
+
+  const score = factors.reduce((sum, factor) => sum + factor.points, 0);
+  const band = score >= 70 ? 'Critical' : score >= 45 ? 'High' : score >= 25 ? 'Moderate' : 'Low';
+  return { score, band, factors };
+}
+
+/** The worst exposure this grant carries: does the person also hold the other half of a rule? */
+function sodSeverityFor(candidate, heldByUser, rules) {
+  let severity = 'None';
+  for (const rule of rules) {
+    if (!rule.isActive) continue;
+    const isFirst = rule.firstApplicationId === candidate.applicationId && rule.firstLevel === candidate.requestedLevel;
+    const isSecond = rule.secondApplicationId === candidate.applicationId && rule.secondLevel === candidate.requestedLevel;
+    if (!isFirst && !isSecond) continue;
+    const otherApp = isFirst ? rule.secondApplicationId : rule.firstApplicationId;
+    const otherLevel = isFirst ? rule.secondLevel : rule.firstLevel;
+    const holdsOther = heldByUser.some((h) => h.applicationId === otherApp && h.requestedLevel === otherLevel);
+    if (!holdsOther) continue;
+    const next = rule.isBlocking ? 'Blocking' : 'Advisory';
+    if (next === 'Blocking' || severity === 'None') severity = next;
+  }
+  return severity;
+}
+
+const securityQueue = () => {
+  const nowMs = now();
+  const candidates = requests.filter((r) => r.status === 'Approved' || r.status === 'FlaggedForReview');
+  const approved = requests.filter((r) => r.status === 'Approved');
+
+  const items = candidates.map((request) => {
+    const holder = person(request.requesterId);
+    const applicationRow = application(request.applicationId);
+    const heldByUser = approved.filter((r) => r.requesterId === request.requesterId);
+    const severity = sodSeverityFor(request, heldByUser, sodRules);
+    const daysToExpiry = request.expiresAt === null ? null : Math.floor((new Date(request.expiresAt).getTime() - nowMs) / DAY);
+    const daysSinceLastActivity = holder?.lastActivityDaysAgo ?? 0;
+    const assessment = scoreRisk({
+      level: request.requestedLevel,
+      sodSeverity: severity,
+      daysToExpiry,
+      daysSinceActivity: daysSinceLastActivity,
+      userBoundary: holder?.trustBoundary ?? 'Internal',
+      applicationBoundary: applicationRow?.trustBoundary ?? 'Internal',
+    });
+
+    return {
+      kind: request.status === 'FlaggedForReview' ? 'SodFlag' : 'StandingGrant',
+      requestId: request.id,
+      userId: request.requesterId,
+      employeeName: holder?.fullName ?? '—',
+      applicationId: request.applicationId,
+      applicationName: applicationRow?.name ?? '—',
+      level: request.requestedLevel,
+      status: request.status,
+      expiresAt: request.expiresAt,
+      daysToExpiry,
+      daysSinceLastActivity,
+      sodSeverity: severity,
+      score: assessment.score,
+      band: assessment.band,
+      factors: assessment.factors,
+    };
+  });
+
+  return items.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (a.expiresAt === null ? Number.MAX_SAFE_INTEGER : new Date(a.expiresAt).getTime()) -
+        (b.expiresAt === null ? Number.MAX_SAFE_INTEGER : new Date(b.expiresAt).getTime()) ||
+      a.requestId - b.requestId,
+  );
+};
+
+/* ------------------------------------------------------------ provisioning */
+
+const provisioningTargets = [
+  {
+    id: 1,
+    name: 'GitHub Enterprise SCIM',
+    applicationId: 1,
+    baseUrl: 'https://api.github.com/scim/v2/organizations/accessdesk',
+    credentialReference: 'scim-github',
+    groupDisplayName: 'accessdesk-engineers',
+    isEnabled: true,
+    lastReconciledAt: ago(2),
+    lastDriftCount: 1,
+  },
+  {
+    id: 2,
+    name: 'Salesforce CRM SCIM',
+    applicationId: 5,
+    baseUrl: 'https://accessdesk.my.salesforce.com/services/scim/v2',
+    credentialReference: 'scim-salesforce',
+    groupDisplayName: 'crm-support',
+    isEnabled: true,
+    lastReconciledAt: ago(26),
+    lastDriftCount: 0,
+  },
+  {
+    id: 3,
+    name: 'Confluence SCIM',
+    applicationId: 2,
+    baseUrl: 'https://accessdesk.atlassian.com/scim/v2',
+    credentialReference: null,
+    groupDisplayName: 'documentation',
+    isEnabled: false,
+    lastReconciledAt: null,
+    lastDriftCount: null,
+  },
+];
+
+const provisionedIdentities = {
+  1: [
+    { id: 1, userId: 1, externalId: 'gh-1042', observedActive: true, observedGroups: ['accessdesk-engineers'], observedAt: ago(2), lastOperation: 'ProvisionUser', lastAppliedAt: ago(50), lastOperationKey: 'provision:1:1:write', lastError: null },
+    { id: 2, userId: 5, externalId: 'gh-1051', observedActive: true, observedGroups: ['accessdesk-engineers'], observedAt: ago(2), lastOperation: 'ProvisionUser', lastAppliedAt: ago(160), lastOperationKey: 'provision:5:1:read', lastError: null },
+    { id: 3, userId: 7, externalId: null, observedActive: false, observedGroups: [], observedAt: null, lastOperation: 'ProvisionUser', lastAppliedAt: ago(2), lastOperationKey: 'provision:7:1:write', lastError: 'The target answered 503; the message is scheduled for retry.' },
+    { id: 4, userId: 8, externalId: 'gh-1063', observedActive: false, observedGroups: [], observedAt: ago(7), lastOperation: 'DeactivateUser', lastAppliedAt: ago(7), lastOperationKey: 'deactivate:8:1', lastError: null },
+  ],
+  2: [
+    { id: 5, userId: 7, externalId: '0055g00000AbCdE', observedActive: true, observedGroups: ['crm-support'], observedAt: ago(26), lastOperation: 'ProvisionUser', lastAppliedAt: ago(490), lastOperationKey: 'provision:7:5:read', lastError: null },
+    { id: 6, userId: 5, externalId: '0055g00000AbCdF', observedActive: true, observedGroups: ['crm-support'], observedAt: ago(26), lastOperation: 'ProvisionUser', lastAppliedAt: ago(390), lastOperationKey: 'provision:5:5:read', lastError: null },
+  ],
+  3: [],
+};
+
+const provisioningTargetDto = (target) => ({
+  ...target,
+  applicationName: application(target.applicationId)?.name ?? '—',
+  linkedIdentities: (provisionedIdentities[target.id] ?? []).length,
+});
+
+const provisionedIdentityDto = (row) => ({
+  ...row,
+  userName: (person(row.userId)?.email ?? '').split('@')[0],
+  fullName: person(row.userId)?.fullName ?? '—',
+});
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
@@ -536,6 +771,58 @@ const server = createServer(async (req, res) => {
       details: item.employeeName,
     });
     return send(res, 200, reviewItemDto(item));
+  }
+
+  /* ------------------------------------------------------- security queue */
+  if (path === '/api/security/queue' && method === 'GET') {
+    const limit = Math.max(1, Math.min(500, Number(query.get('limit') ?? 50)));
+    const band = query.get('band');
+    const kind = query.get('kind');
+    const all = securityQueue();
+    let matched = all;
+    if (band) {
+      const wanted = band.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+      matched = matched.filter((i) => wanted.includes(i.band.toLowerCase()));
+    }
+    if (kind) {
+      const wanted = kind.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+      matched = matched.filter((i) => wanted.includes(i.kind.toLowerCase()));
+    }
+    return send(res, 200, {
+      generatedAt: iso(now()),
+      considered: all.length,
+      matched: matched.length,
+      returned: Math.min(matched.length, limit),
+      thresholds: { critical: 70, high: 45, moderate: 25, totalWeight: RISK_TOTAL },
+      items: matched.slice(0, limit),
+    });
+  }
+
+  /* --------------------------------------------------------- provisioning */
+  if (path === '/api/provisioning/targets' && method === 'GET') {
+    return send(res, 200, provisioningTargets.map(provisioningTargetDto));
+  }
+
+  const identityMatch = path.match(/^\/api\/provisioning\/targets\/(\d+)\/identities$/);
+  if (identityMatch && method === 'GET') {
+    const targetId = Number(identityMatch[1]);
+    const target = provisioningTargets.find((t) => t.id === targetId);
+    if (!target) return send(res, 404, { message: 'No such target.' });
+    const driftOnly = query.get('driftOnly') === 'true';
+    const rows = (provisionedIdentities[targetId] ?? [])
+      .filter((row) => !driftOnly || row.lastError !== null || row.externalId === null)
+      .map(provisionedIdentityDto);
+    return send(res, 200, {
+      id: target.id,
+      name: target.name,
+      groupDisplayName: target.groupDisplayName,
+      lastReconciledAt: target.lastReconciledAt,
+      lastDriftCount: target.lastDriftCount,
+      page: 1,
+      pageSize: rows.length,
+      totalCount: rows.length,
+      items: rows,
+    });
   }
 
   /* ------------------------------------------------------------------- audit */

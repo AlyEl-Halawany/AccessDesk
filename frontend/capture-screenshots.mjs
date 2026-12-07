@@ -19,7 +19,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
 page.on('pageerror', (error) => console.error(`Browser error: ${error.message}`));
 
-async function screenshot(name) {
+async function screenshot(name, extraHeight = 0) {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
@@ -29,7 +29,7 @@ async function screenshot(name) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
     if (height <= 1000) break;
-    await page.setViewportSize({ width: 1440, height: Math.min(height, 2000) });
+    await page.setViewportSize({ width: 1440, height: Math.min(height + extraHeight, 2000) });
     await page.waitForTimeout(300);
   }
 
@@ -76,6 +76,11 @@ try {
   await login('Security Admin');
   await page.goto(`${baseUrl}/audit-logs`, { waitUntil: 'networkidle' });
   await screenshot('audit-log');
+  await page.goto(`${baseUrl}/security`, { waitUntil: 'networkidle' });
+  // The panel's last line would otherwise sit under the shell's fixed hint row.
+  await screenshot('security-queue', 70);
+  await page.goto(`${baseUrl}/provisioning`, { waitUntil: 'networkidle' });
+  await screenshot('provisioning');
   await page.goto(`${baseUrl}/applications`, { waitUntil: 'networkidle' });
   await screenshot('applications');
   await page.goto(`${baseUrl}/jml`, { waitUntil: 'networkidle' });
