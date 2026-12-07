@@ -1,12 +1,21 @@
 using System.Diagnostics;
 using Serilog.Context;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Infrastructure.Services;
 
 namespace AccessDesk.Api.Middleware;
 
 public class CorrelationAndMetricsMiddleware
 {
-    private const string CorrelationHeader = "X-Correlation-Id";
+    /// <summary>The header a caller may send to join its own logs to ours.</summary>
+    public const string CorrelationHeader = "X-Correlation-Id";
+
+    /// <summary>Long enough for a W3C trace id, short enough that a header cannot flood a log line.</summary>
+    private const int MaxCorrelationIdLength = 64;
+
+    /// <summary>Tag that carries the id on every span the request produces.</summary>
+    public const string CorrelationTagName = "correlation.id";
+
     private readonly RequestDelegate _next;
     private readonly PrometheusMetricsCollector _metrics;
 
@@ -16,11 +25,9 @@ public class CorrelationAndMetricsMiddleware
         _metrics = metrics;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, ICorrelationContext correlation)
     {
-        var correlationId = context.Request.Headers[CorrelationHeader].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(correlationId) || correlationId.Length > 64)
-            correlationId = Activity.Current?.Id ?? Guid.NewGuid().ToString("N");
+        var correlationId = ResolveCorrelationId(context);
 
         context.Response.OnStarting(() =>
         {
@@ -29,9 +36,13 @@ public class CorrelationAndMetricsMiddleware
         });
 
         var sw = Stopwatch.StartNew();
-        using (CorrelationContextAccessor.BeginScope(correlationId))
+        using (correlation.BeginScope(correlationId))
         using (LogContext.PushProperty("CorrelationId", correlationId))
         {
+            // Attached to the trace as well as to the records, so a span search and a log
+            // search answer the same question.
+            Activity.Current?.SetTag(CorrelationTagName, correlationId);
+
             try
             {
                 await _next(context);
@@ -43,6 +54,24 @@ public class CorrelationAndMetricsMiddleware
                     _metrics.RecordHttpRequest(context.Response.StatusCode, sw.Elapsed.TotalMilliseconds);
             }
         }
+    }
+
+    /// <summary>
+    /// The caller's id when it sent a usable one, otherwise the trace id, otherwise a fresh
+    /// one. A 32 hex character id is what a W3C trace id looks like, so the id handed back can
+    /// be used as one, and an operator holding a log line holds the trace.
+    /// </summary>
+    private static string ResolveCorrelationId(HttpContext context)
+    {
+        var supplied = context.Request.Headers[CorrelationHeader].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(supplied) && supplied.Length <= MaxCorrelationIdLength)
+            return supplied;
+
+        var traceId = Activity.Current?.TraceId;
+        if (traceId is { } id && id != default)
+            return id.ToHexString();
+
+        return Guid.NewGuid().ToString("N");
     }
 }
 

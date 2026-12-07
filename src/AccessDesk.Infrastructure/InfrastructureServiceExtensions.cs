@@ -46,7 +46,8 @@ public static class InfrastructureServiceExtensions
         services.AddScoped<DbContext>(sp => sp.GetRequiredService<AccessDeskDbContext>());
         services.AddScoped<IOutbox>(sp => new EfOutbox(
             sp.GetRequiredService<AccessDeskDbContext>(),
-            sp.GetRequiredService<IOutboxSerializer>()));
+            sp.GetRequiredService<IOutboxSerializer>(),
+            sp.GetRequiredService<ICorrelationContext>()));
         services.AddScoped<IDeliveryReceiptStore>(sp => new EfDeliveryReceiptStore(
             sp.GetRequiredService<AccessDeskDbContext>()));
         services.AddScoped<IUnitOfWork>(sp => new EfUnitOfWork(

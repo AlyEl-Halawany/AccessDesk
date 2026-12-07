@@ -21,7 +21,7 @@ public sealed class CorrelationContextAccessor : ICorrelationContext
 
     public string? CorrelationIdOrNull => Current.Value;
 
-    public static IDisposable BeginScope(string correlationId)
+    public IDisposable BeginScope(string correlationId)
     {
         var previous = Current.Value;
         Current.Value = correlationId;

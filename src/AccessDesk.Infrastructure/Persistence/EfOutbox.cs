@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 
@@ -14,18 +16,29 @@ public sealed class EfOutbox : IOutbox
 {
     private readonly DbContext _db;
     private readonly IOutboxSerializer _serializer;
+    private readonly ICorrelationContext? _correlation;
 
-    public EfOutbox(DbContext db, IOutboxSerializer serializer)
+    public EfOutbox(DbContext db, IOutboxSerializer serializer, ICorrelationContext? correlation = null)
     {
         _db = db;
         _serializer = serializer;
+        _correlation = correlation;
     }
 
     public void Enqueue(object message)
     {
         var envelope = _serializer.Serialize(message);
-        _db.Set<OutboxMessage>().Add(
-            OutboxMessage.Create(envelope.EventType, envelope.Payload, envelope.OccurredAt, DateTime.UtcNow));
+
+        // The id is captured here, at enqueue time, because this is the moment the row is
+        // written inside the request. Reading it later, in the processor, would only recover
+        // whatever the background thread happens to be doing.
+        _db.Set<OutboxMessage>().Add(OutboxMessage.Create(
+            envelope.EventType,
+            envelope.Payload,
+            envelope.OccurredAt,
+            DateTime.UtcNow,
+            _correlation?.CorrelationIdOrNull,
+            Activity.Current?.Id));
     }
 }
 

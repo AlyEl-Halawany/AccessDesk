@@ -13,6 +13,8 @@ public class OutboxMessage
     public const int MaxEventTypeLength = 200;
     public const int MaxProcessorIdLength = 100;
     public const int MaxErrorLength = 2000;
+    public const int MaxCorrelationIdLength = 64;
+    public const int MaxTraceParentLength = 128;
 
     private OutboxMessage()
     {
@@ -55,11 +57,30 @@ public class OutboxMessage
     /// </summary>
     public DateTime? LockedUntil { get; private set; }
 
+    /// <summary>
+    /// The correlation id of the work that produced this message. It is the id the HTTP
+    /// request was logged under, so the processor's records for this message join to the
+    /// records of the request that queued it: one id for the whole decision.
+    /// </summary>
+    public string? CorrelationId { get; private set; }
+
+    /// <summary>
+    /// The W3C trace parent of the request that queued this message, so the delivery is a
+    /// child of the same trace rather than an unrelated one. Null when tracing was off.
+    /// </summary>
+    public string? TraceParent { get; private set; }
+
     public bool IsPending => Status == OutboxMessageStatus.Pending;
     public bool IsProcessed => Status == OutboxMessageStatus.Processed;
     public bool IsDeadLettered => Status == OutboxMessageStatus.DeadLettered;
 
-    public static OutboxMessage Create(string eventType, string payload, DateTime occurredAt, DateTime now)
+    public static OutboxMessage Create(
+        string eventType,
+        string payload,
+        DateTime occurredAt,
+        DateTime now,
+        string? correlationId = null,
+        string? traceParent = null)
     {
         if (string.IsNullOrWhiteSpace(eventType))
             throw new ArgumentException("An outbox message needs an event type.", nameof(eventType));
@@ -76,7 +97,9 @@ public class OutboxMessage
             CreatedAt = created,
             Status = OutboxMessageStatus.Pending,
             AttemptCount = 0,
-            NextAttemptAt = created
+            NextAttemptAt = created,
+            CorrelationId = Truncate(correlationId, MaxCorrelationIdLength),
+            TraceParent = Truncate(traceParent, MaxTraceParentLength)
         };
     }
 
@@ -158,6 +181,18 @@ public class OutboxMessage
     {
         LockedBy = null;
         LockedUntil = null;
+    }
+
+    /// <summary>
+    /// Diagnostic metadata is never a reason to refuse a governance write, so an over-long id
+    /// is shortened rather than rejected.
+    /// </summary>
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        return value.Length <= maxLength ? value : value[..maxLength];
     }
 
     private static string Truncate(string? error)
