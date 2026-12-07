@@ -84,17 +84,23 @@ public sealed class ProvisioningOutboxHandler : IOutboxHandler
 
         var failures = await ApplyAsync(plan, ct);
 
-        _receipts.Record(message.Id, Name);
-        await _store.SaveAsync(ct);
-
         if (failures.Count > 0)
         {
-            // Rethrow so the outbox reschedules with backoff. Every target that already accepted
-            // its change recorded the key, so the retry skips it and only the failures repeat.
+            // No receipt on a failed attempt. A receipt means "this message is delivered", and
+            // writing one here would make the retry a no-op - the outbox would reschedule, the
+            // handler would see the receipt, return, and the change would never land. What stops
+            // the retry from repeating work is the per-target key, which each target that
+            // accepted its change already recorded.
+            await _store.SaveAsync(ct);
+
+            // Rethrow so the outbox reschedules with backoff.
             throw new AggregateException(
                 $"Provisioning for '{plan.IdempotencyKey}' failed against {failures.Count} target(s).",
                 failures);
         }
+
+        _receipts.Record(message.Id, Name);
+        await _store.SaveAsync(ct);
     }
 
     /// <summary>
