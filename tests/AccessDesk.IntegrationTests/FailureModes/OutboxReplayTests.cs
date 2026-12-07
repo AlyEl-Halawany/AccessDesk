@@ -128,6 +128,41 @@ public class OutboxReplayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_replay_from_a_context_that_already_tracks_the_row_still_clears_the_lease()
+    {
+        var id = await SeedAsync();
+        var broken = new RecordingHandler("email", EventType, () => throw new InvalidOperationException("SMTP rejected the recipient"));
+
+        await Processor(broken).RunCycleAsync();
+        _now = _now.AddSeconds(3);
+        await Processor(broken).RunCycleAsync();
+
+        (await StatusAsync(id)).Should().Be(OutboxMessageStatus.DeadLettered);
+
+        // Deliberately no ChangeTracker.Clear() here. The context still holds the row from the
+        // cycles above, with a lease it believes is already null while the database has the one
+        // the last claim wrote. The replay has to write the whole reset anyway: a partial write
+        // would leave that lease behind and the message would sit unclaimable until it lapsed.
+        (await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now)).Should().BeTrue();
+
+        await using (var verify = new OutboxProbeContext(_options))
+        {
+            var row = await verify.OutboxMessages.AsNoTracking().SingleAsync(m => m.Id == id);
+            row.LockedBy.Should().BeNull();
+            row.LockedUntil.Should().BeNull();
+            row.AttemptCount.Should().Be(0);
+            row.Status.Should().Be(OutboxMessageStatus.Pending);
+        }
+
+        var working = new RecordingHandler("email", EventType);
+        var result = await Processor(working).RunCycleAsync();
+
+        result.Processed.Should().Be(1);
+        working.DeliveryCount.Should().Be(1);
+        (await StatusAsync(id)).Should().Be(OutboxMessageStatus.Processed);
+    }
+
+    [Fact]
     public async Task The_documented_manual_replay_statement_still_works()
     {
         var id = await SeedAsync();
