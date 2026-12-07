@@ -55,7 +55,20 @@ public readonly record struct AccessTokenState(
 /// <summary>Provides the correlation ID for the active request or background job.</summary>
 public interface ICorrelationContext
 {
+    /// <summary>The id of the work in flight, or <c>system</c> outside any scope.</summary>
     string CorrelationId { get; }
+
+    /// <summary>
+    /// The id of the work in flight, or null when there is none. Logging uses this so a record
+    /// written outside a request is not stamped with a made-up id.
+    /// </summary>
+    string? CorrelationIdOrNull { get; }
+
+    /// <summary>
+    /// Makes <paramref name="correlationId"/> the ambient id until the returned scope is
+    /// disposed. Background work uses it to adopt the id of the row it is processing.
+    /// </summary>
+    IDisposable BeginScope(string correlationId);
 }
 
 /// <summary>
@@ -136,4 +149,30 @@ public interface IAccessDeskMetrics
 
     /// <summary>Age of the oldest undelivered outbox message, as a gauge.</summary>
     void RecordOutboxLag(TimeSpan lag);
+
+    /// <summary>
+    /// One handled request. <paramref name="routeTemplate"/> is the matched route pattern
+    /// (<c>api/requests/{id:int}</c>), never the path: a label per request id would end the
+    /// scrape, not measure it.
+    /// </summary>
+    void RecordHttpRequest(string method, string routeTemplate, int statusCode, double elapsedSeconds);
+
+    /// <summary>A refused authentication, by reason. The reasons are a closed set so the
+    /// series count stays bounded.</summary>
+    void RecordAuthFailure(string reason);
+
+    /// <summary>A rate limit decision that refused a caller, by policy and reason.</summary>
+    void RecordRateLimitRejection(string policy, string reason);
+
+    /// <summary>
+    /// A rate limit decision taken while the shared store was unreachable. Failing open is a
+    /// decision, not an absence: it has to be countable or an outage looks like calm traffic.
+    /// </summary>
+    void RecordRateLimitStoreOutage(string policy, bool failedClosed);
+
+    /// <summary>The outcome of one audit chain verification.</summary>
+    void RecordAuditChainVerification(bool isValid);
+
+    /// <summary>Sessions that are neither ended nor expired.</summary>
+    void SetActiveSessions(long count);
 }

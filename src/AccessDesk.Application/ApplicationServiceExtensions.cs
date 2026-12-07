@@ -37,6 +37,10 @@ public static class ApplicationServiceExtensions
         // Register all FluentValidation validators from this assembly
         services.AddValidatorsFromAssembly(typeof(ApplicationServiceExtensions).Assembly);
 
+        // Tracing runs outermost, so a validation rejection is inside the span that shows the
+        // decision rather than outside it. It costs a null check when no collector is listening.
+        services.AddTransient(typeof(IPipelineBehavior<,>), typeof(TracingBehavior<,>));
+
         // Add the validation pipeline behavior — it runs validators before every handler
         services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
 

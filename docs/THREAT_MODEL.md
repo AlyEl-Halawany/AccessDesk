@@ -231,10 +231,19 @@ administrator, but on a large chain it is a memory spike and a slow request, and
 incremental or streaming verification.
 
 **T21. Personal data in logs.**
-Serilog writes structured logs to the console and to `logs/accessdesk-<date>.log`, including user
-ids, email addresses in some messages, and correlation ids. No token, password or authenticator
-key is logged. There is no redaction pipeline, no log retention policy and no access control on
-the log file beyond the filesystem.
+Serilog writes structured logs to the console and to `logs/accessdesk-<date>.log`. Both sinks are
+wrapped in `RedactingSink`, which rewrites the rendered message and the structured properties
+before they leave the process: email addresses (in the message text as well as in properties
+named for them), bearer tokens, JWTs, passwords and other credential pairs, authenticator secrets
+and personal-name properties are replaced with a mask. What reaches a sink is user ids,
+correlation ids, route templates and event types. The redactor is unit-tested
+(`SensitiveDataRedactorTests`), including the case where a secret is embedded in a template
+argument rather than a property.
+
+That is a filter on known shapes, not a proof: a field logged in a novel format, or a name under
+a property the redactor does not know, still gets through, so log contents are reviewed when a
+handler is added. There is still no log retention policy and no access control on the log file
+beyond the filesystem.
 
 ## What I would add before calling this production
 
