@@ -8,7 +8,7 @@ on:
 
 jobs:
   backend:
-    name: Build, Security Scan, and Test (.NET 10 + SQL Server)
+    name: Build, Security Scan, and Test (.NET 10 + SQL Server + Redis)
     runs-on: ubuntu-latest
     services:
       sqlserver:
@@ -20,6 +20,17 @@ jobs:
           - 1433:1433
         options: >-
           --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P CiSql_Password123! -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      # The shared-state store every multi-instance guarantee depends on. Without it the
+      # RedisMultiInstanceTests skip, which is how the Redis implementation went unexercised.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
@@ -51,7 +62,9 @@ jobs:
       - name: Seed SQL Server and Run Integration + Concurrency Tests
         env:
           ACCESSDESK_SQLSERVER_CONNECTION: "Server=127.0.0.1,1433;Database=AccessDeskDb;User Id=sa;Password=CiSql_Password123!;TrustServerCertificate=True;MultipleActiveResultSets=true"
+          ACCESSDESK_REDIS_CONNECTION: "127.0.0.1:6379"
           ConnectionStrings__DefaultConnection: "Server=127.0.0.1,1433;Database=AccessDeskDb;User Id=sa;Password=CiSql_Password123!;TrustServerCertificate=True;MultipleActiveResultSets=true"
+          DistributedState__RedisConnectionString: "127.0.0.1:6379"
           Jwt__Secret: "Ci-Ephemeral-Signing-Key-At-Least-32-Chars!"
           ASPNETCORE_ENVIRONMENT: "Development"
         run: |
