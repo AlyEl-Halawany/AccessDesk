@@ -12,13 +12,13 @@ test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain veri
   async function login(accountLabel) {
     await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: accountLabel }).click();
-    await page.getByRole('button', { name: 'Sign In' }).click();
+    await page.getByRole('button', { name: 'Sign in' }).click();
     await page.waitForURL(`${baseUrl}/`, { timeout: 15000 });
   }
 
   try {
     // 1. Employee RBAC guard check + submit request
-    await login('Employee (Charlie)');
+    await login('Charlie Dev');
     await page.goto(`${baseUrl}/audit-logs`);
     await page.getByText('Access restricted').waitFor();
 
@@ -32,14 +32,14 @@ test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain veri
     await page.getByText(uniqueJustification).waitFor();
 
     // 2. Manager approval
-    await login('Manager (Alice)');
+    await login('Alice Manager');
     await page.goto(`${baseUrl}/approvals`);
     const managerCard = page.getByText(uniqueJustification).locator('xpath=../..');
     await managerCard.getByRole('button', { name: 'Approve' }).click();
     await page.getByText(uniqueJustification).waitFor({ state: 'detached' });
 
     // 3. AppOwner approval
-    await login('App Owner (Bob)');
+    await login('Bob Owner');
     await page.goto(`${baseUrl}/approvals`);
     const ownerCard = page.getByText(uniqueJustification).locator('xpath=../..');
     await ownerCard.getByRole('button', { name: 'Approve' }).click();
@@ -48,15 +48,15 @@ test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain veri
     // 4. SecurityAdmin verifies audit log hash chain, catalog/SoD, and JML console
     await login('Security Admin');
     await page.goto(`${baseUrl}/audit-logs`);
-    await page.getByText(/Hash chain verified across/i).waitFor();
+    await page.getByText('Chain intact').waitFor();
     assert.ok((await page.getByText(/Access Request · Approved By Owner/i).count()) >= 1);
 
     await page.goto(`${baseUrl}/applications`);
-    await page.getByRole('heading', { name: 'Applications and SoD' }).waitFor();
+    await page.getByRole('heading', { name: 'Applications and policy' }).waitFor();
     await page.getByText('GitHub Enterprise').first().waitFor();
 
     await page.goto(`${baseUrl}/jml`);
-    await page.getByRole('heading', { name: 'Joiner, mover, leaver' }).waitFor();
+    await page.getByRole('heading', { name: 'Lifecycle' }).waitFor();
     await page.getByText('Charlie Dev').waitFor();
   } finally {
     await browser.close();
