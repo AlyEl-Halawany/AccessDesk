@@ -129,11 +129,10 @@ The skip is a `Skip = "..."` on the fact, which is why they appear as skipped ra
 
 - **SQL Server:** CI provisions a SQL Server 2022 service container and sets the variable for the
   integration step, so these run in CI and skip locally on a machine without a server.
-- **Redis:** CI has **no Redis service**, so `RedisMultiInstanceTests` never runs in CI. That is
-  the largest hole in the suite: the Redis implementation of the store, which is the deployment
-  configuration, is exercised by no automated run anywhere. Adding a `redis:7-alpine` service to
-  the `backend` job and setting `ACCESSDESK_REDIS_CONNECTION` is a two-line change and would
-  close it.
+- **Redis:** the `backend` job now starts a `redis:7-alpine` service with a health check and sets
+  `ACCESSDESK_REDIS_CONNECTION` (and `DistributedState__RedisConnectionString`) for the
+  integration step, so `RedisMultiInstanceTests` run in CI. They also run locally against any
+  `redis-server`; running them there is what found that releasing a chain lease twice threw.
 
 ### End to end
 
@@ -233,8 +232,10 @@ confirm the failure, revert.
 | `frontend` | `npm ci`, `npm run typecheck`, `npm run build` |
 | `e2e` | SQL Server, API, Vite, `npx playwright install chromium`, `npm run test:e2e` |
 
-Notes on the map: the `backend` job does not set `ACCESSDESK_REDIS_CONNECTION`, so the Redis tests
-skip. It does set `ACCESSDESK_SQLSERVER_CONNECTION`, so the SQL Server tests run. It also sets
+Notes on the map: the `backend` job sets both `ACCESSDESK_SQLSERVER_CONNECTION` and
+`ACCESSDESK_REDIS_CONNECTION` and starts a Redis service, so both gated groups run. The
+two-API-instance SQL Server suite that `docs/MULTI_INSTANCE.md` would need is **not written**;
+the concurrent-approval coverage in CI is `SqlServerConcurrencyTests`. It also sets
 `ASPNETCORE_ENVIRONMENT=Development` for the API bootstrap, which means the seeder runs against
 the CI database; the integration tests then run in the `Testing` environment, where the hosted
 services (expiry worker, outbox processor) are not registered.

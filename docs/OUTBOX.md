@@ -82,6 +82,9 @@ outbox table is the authoritative source in an incident (see
 | Two processors never double-process a row | `OutboxProcessorTests.TwoProcessorsRunningAtOnce_DeliverEachMessageExactlyOnce` | Fake store, processor logic |
 | A duplicate delivery produces one side effect | `OutboxHandlerIdempotencyTests` | Fake receipt store that models the unique index |
 | Readiness degrades on lag and dead letters | `OutboxHealthCheckTests` | Health check logic |
+| A dead letter can be listed and replayed, and the replay is audited with its principal, its message id and the error it recovered from | `OutboxDeadLetterReplayTests.Replaying_a_dead_letter_returns_it_to_the_queue_and_records_it_on_the_chain` | Integration host over the real pipeline |
+| A second replay is refused with a 409 naming the message, and writes no second audit row | `OutboxDeadLetterReplayTests.A_second_replay_of_the_same_message_is_refused` | as above |
+| A replay clears the lease and resets the attempt budget, so the processor can claim it immediately | `OutboxDeadLetterReplayTests` (claimability assertions) | as above |
 
 The fake store stands in for atomic claiming, not for the database. The conditional `UPDATE`
 that the fake imitates with a lock is exercised against a real relational engine in
@@ -89,10 +92,9 @@ that the fake imitates with a lock is exercised against a real relational engine
 
 ## Deliberate limits
 
-- **No replay endpoint.** A dead-lettered message can be replayed by setting its status back to
-  `Pending`; there is no admin API for it yet. The exact statement, which must also clear
-  `LockedBy`, `LockedUntil`, `AttemptCount` and `DeadLetteredAt`, is in
-  [Runbook](RUNBOOK.md) section 5. It is a manual database write and it is not audited.
+- **Replay is one row at a time.** `POST /api/outbox/dead-letters/{id}/replay` takes a single id.
+  There is no bulk replay and no filter-based replay: a hundred poison rows is a hundred calls,
+  each audited. The procedure is in [Runbook](RUNBOOK.md) section 5.
 - **`EventType` is the CLR type name.** Renaming a message type breaks queued rows, which then
   fail as "no handler registered" and dead-letter rather than being silently dropped.
 - **Claiming costs two round trips per message** (candidate read plus conditional update). Batch

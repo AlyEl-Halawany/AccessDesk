@@ -328,8 +328,12 @@ ORDER BY DeadLetteredAt DESC;
 Log line at dead-letter time: `Outbox message {MessageId} ({EventType}) dead-lettered after
 {Attempts} attempt(s)`, logged at Error with the exception attached.
 
-**How you recover.** There is no replay endpoint. The documented path is a manual status
-update, and it must clear the lease as well as the attempt budget or the row is not claimable:
+**How you recover.** `POST /api/outbox/dead-letters/{id}/replay` as a SecurityAdmin claims the row,
+clears the lease and the dead-letter stamp, resets the attempt budget and writes an
+`OutboxDeadLetterReplayed` audit row naming the principal, the message id and the `LastError` it
+recovered from. A second replay is a 409 and writes nothing. The manual statement below is the
+fallback when the API is down; it must clear the lease as well as the attempt budget or the row is
+not claimable:
 
 ```sql
 UPDATE OutboxMessages
@@ -347,9 +351,9 @@ Before replaying, fix the cause. Replaying into the same broken handler just bur
 again. Handlers that already recorded a receipt are skipped, so a partially delivered message
 completes the rest without repeating what worked.
 
-**Known limitation.** Nothing audits this UPDATE. A manual replay is invisible in `AuditLogs`;
-the only evidence is the `ProcessedAt`/`DeadLetteredAt` columns and the processor log. A replay
-endpoint that writes an audit row is the right fix and is not implemented.
+**Known limitation.** The manual UPDATE is still invisible in `AuditLogs`; the only evidence is the
+`ProcessedAt`/`DeadLetteredAt` columns and the processor log. Replay through the endpoint, which is
+audited.
 
 ---
 
