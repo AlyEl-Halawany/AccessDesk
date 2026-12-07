@@ -63,6 +63,12 @@ public interface ICorrelationContext
     /// written outside a request is not stamped with a made-up id.
     /// </summary>
     string? CorrelationIdOrNull { get; }
+
+    /// <summary>
+    /// Makes <paramref name="correlationId"/> the ambient id until the returned scope is
+    /// disposed. Background work uses it to adopt the id of the row it is processing.
+    /// </summary>
+    IDisposable BeginScope(string correlationId);
 }
 
 /// <summary>

@@ -16,6 +16,12 @@ public class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage
         builder.Property(m => m.Status).HasConversion<string>().HasMaxLength(20).IsRequired();
         builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
         builder.Property(m => m.LockedBy).HasMaxLength(OutboxMessage.MaxProcessorIdLength);
+        builder.Property(m => m.CorrelationId).HasMaxLength(OutboxMessage.MaxCorrelationIdLength);
+        builder.Property(m => m.TraceParent).HasMaxLength(OutboxMessage.MaxTraceParentLength);
+
+        // An incident starts from one correlation id and walks forward, so the processor's
+        // "what did this request leave behind" query has to be cheap.
+        builder.HasIndex(m => m.CorrelationId);
 
         // The processor's claim query: pending rows whose backoff has elapsed, oldest first.
         builder.HasIndex(m => new { m.Status, m.NextAttemptAt });

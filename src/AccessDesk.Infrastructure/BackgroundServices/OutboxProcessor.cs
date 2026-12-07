@@ -62,14 +62,16 @@ public class OutboxProcessor : BackgroundService
     private readonly ILogger<OutboxProcessor> _logger;
     private readonly Func<DateTime> _clock;
     private readonly string _processorId;
+    private readonly ICorrelationContext? _correlation;
 
     public OutboxProcessor(
         IServiceScopeFactory scopeFactory,
         OutboxWorkerState state,
         IAccessDeskMetrics metrics,
         IOptions<OutboxProcessingOptions> options,
-        ILogger<OutboxProcessor> logger)
-        : this(scopeFactory, state, metrics, options.Value, logger, CreateProcessorId(), () => DateTime.UtcNow)
+        ILogger<OutboxProcessor> logger,
+        ICorrelationContext? correlation = null)
+        : this(scopeFactory, state, metrics, options.Value, logger, CreateProcessorId(), () => DateTime.UtcNow, correlation)
     {
     }
 
@@ -80,7 +82,8 @@ public class OutboxProcessor : BackgroundService
         OutboxProcessingOptions options,
         ILogger<OutboxProcessor> logger,
         string processorId,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        ICorrelationContext? correlation = null)
     {
         _scopeFactory = scopeFactory;
         _state = state;
@@ -89,6 +92,7 @@ public class OutboxProcessor : BackgroundService
         _logger = logger;
         _processorId = processorId;
         _clock = clock ?? (() => DateTime.UtcNow);
+        _correlation = correlation;
     }
 
     public string ProcessorId => _processorId;
@@ -162,6 +166,13 @@ public class OutboxProcessor : BackgroundService
 
     private async Task<OutboxOutcome> ProcessMessageAsync(OutboxMessage message, CancellationToken ct)
     {
+        // Deliver under the id of the request that queued the message, so a handler's records
+        // and this processor's records are one trail rather than two. Without it the processor
+        // would log "system" and the decision would lose its second half.
+        using var correlation = _correlation is null || string.IsNullOrEmpty(message.CorrelationId)
+            ? null
+            : _correlation.BeginScope(message.CorrelationId);
+
         // A fresh scope per message: a handler that leaves its context in a bad state cannot
         // affect the next message in the batch.
         using var scope = _scopeFactory.CreateScope();
