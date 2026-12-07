@@ -36,6 +36,9 @@ public static class AccessRoutePolicies
     public const string ViewSecurityQueue = "Access:" + nameof(AccessAction.ViewSecurityQueue);
     public const string ManageProvisioningTargets = "Access:" + nameof(AccessAction.ManageProvisioningTargets);
 
+    public const string ViewOutboxDeadLetters = "Access:" + nameof(AccessAction.ViewOutboxDeadLetters);
+    public const string ReplayOutboxDeadLetter = "Access:" + nameof(AccessAction.ReplayOutboxDeadLetter);
+
     /// <summary>The name of the generated route policy for an action.</summary>
     public static string For(AccessAction action) => "Access:" + action;
 

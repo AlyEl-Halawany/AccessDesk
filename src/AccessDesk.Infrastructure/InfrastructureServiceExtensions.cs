@@ -57,6 +57,8 @@ public static class InfrastructureServiceExtensions
             sp.GetRequiredService<AccessDeskDbContext>(),
             sp.GetRequiredService<IOutbox>()));
         services.AddScoped<IOutboxStore>(sp => new EfOutboxStore(sp.GetRequiredService<AccessDeskDbContext>()));
+        services.AddScoped<IAccessRequestExpiryStore>(sp => new EfAccessRequestExpiryStore(
+            sp.GetRequiredService<AccessDeskDbContext>()));
 
         // --- ASP.NET Core Identity ---
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>

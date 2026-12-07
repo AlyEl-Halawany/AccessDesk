@@ -97,12 +97,12 @@ public class RedisMultiInstanceTests
         var gateA = NewGate(options, storeA);
         var gateB = NewGate(options, storeB);
 
-        await using var lease = await gateA.AcquireAsync(TimeSpan.FromSeconds(5));
+        await using (var lease = await gateA.AcquireAsync(TimeSpan.FromSeconds(5)))
+        {
+            var second = async () => await gateB.AcquireAsync(TimeSpan.FromMilliseconds(500));
+            await second.Should().ThrowAsync<DistributedStateUnavailableException>();
+        }
 
-        var second = async () => await gateB.AcquireAsync(TimeSpan.FromMilliseconds(500));
-        await second.Should().ThrowAsync<DistributedStateUnavailableException>();
-
-        await lease.DisposeAsync();
         await using var next = await gateB.AcquireAsync(TimeSpan.FromSeconds(5));
     }
 

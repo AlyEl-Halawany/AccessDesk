@@ -62,5 +62,11 @@ public enum AccessAction
     ViewSecurityQueue,
 
     /// <summary>May this principal connect or retire a downstream provisioning target?</summary>
-    ManageProvisioningTargets
+    ManageProvisioningTargets,
+
+    /// <summary>May this principal see the outbox messages that nothing will deliver again?</summary>
+    ViewOutboxDeadLetters,
+
+    /// <summary>May this principal put a dead-lettered outbox message back in the delivery queue?</summary>
+    ReplayOutboxDeadLetter
 }

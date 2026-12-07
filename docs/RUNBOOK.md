@@ -189,8 +189,28 @@ ORDER BY DeadLetteredAt DESC;
 registered handler (a renamed CLR type), a payload that no longer deserializes, one recipient the
 SMTP relay rejects, or a notification that cannot resolve a security admin.
 
-Fix the cause first. Then replay, which is a manual status update. Clear the lease as well as the
-attempt budget, or the row is not claimable:
+Fix the cause first. Then replay it through the API, signed in as a SecurityAdmin:
+
+```bash
+TOKEN=...   # a SecurityAdmin access token
+curl -s -X POST localhost:5201/api/outbox/dead-letters/1234/replay \
+  -H "Authorization: Bearer $TOKEN" | jq
+```
+
+What is waiting:
+
+```bash
+curl -s "localhost:5201/api/outbox/dead-letters?pageSize=50" \
+  -H "Authorization: Bearer $TOKEN" | jq '.items[] | {id, eventType, attemptCount, deadLetteredAt}'
+```
+
+The endpoint claims the row, clears the lease, resets the attempt budget and writes
+`OutboxDeadLetterReplayed` to the audit chain with your principal, the message id and the
+`LastError` it recovered from. A second replay answers 409 with a `ProblemDetails` body naming the
+message, and writes nothing.
+
+If the API is down, the manual statement below still works. It is not audited, so record it in the
+incident. It must clear the lease as well as the attempt budget, or the row is not claimable:
 
 ```sql
 UPDATE OutboxMessages
@@ -214,8 +234,8 @@ Handlers that already recorded a delivery receipt are skipped, so a partially de
 finishes the rest without repeating what worked. Email is the exception: a crash between a
 successful send and the receipt commit can repeat one message.
 
-**This UPDATE is not audited.** Note it in the incident record; the row's `ProcessedAt` and the
-processor log are the only evidence. There is no replay endpoint yet.
+**The manual UPDATE is not audited.** Note it in the incident record; the row's `ProcessedAt` and
+the processor log are the only evidence. The endpoint above is the audited path.
 
 ---
 

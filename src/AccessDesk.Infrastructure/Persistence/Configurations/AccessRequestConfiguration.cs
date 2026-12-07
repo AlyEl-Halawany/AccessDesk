@@ -14,6 +14,10 @@ public class AccessRequestConfiguration : IEntityTypeConfiguration<AccessRequest
         builder.Property(r => r.Justification).HasMaxLength(2000).IsRequired();
         builder.Property(r => r.RejectionReason).HasMaxLength(2000);
 
+        // The expiry worker's claim. It is a lease rather than a flag so a worker that dies
+        // mid-item does not strand the grant.
+        builder.Property(r => r.ExpiryClaimedBy).HasMaxLength(100);
+
         // Convert enum to string in DB so migrations are readable
         builder.Property(r => r.Status).HasConversion<string>().HasMaxLength(50);
         builder.Property(r => r.RequestedLevel).HasConversion<string>().HasMaxLength(20);

@@ -27,6 +27,8 @@ public static class EntityTypes
     public const string SodConflict = "SodConflict";
     public const string ProvisioningTarget = "ProvisioningTarget";
     public const string ProvisionedIdentity = "ProvisionedIdentity";
+
+    public const string OutboxMessage = "OutboxMessage";
 }
 
 public static class AuditActions
@@ -74,4 +76,7 @@ public static class AuditActions
     public const string MfaChallengeIssued = "Security.MfaChallengeIssued";
     public const string MfaSucceeded = "Security.MfaSucceeded";
     public const string MfaFailed = "Security.MfaFailed";
+
+    /// <summary>A dead-lettered outbox message was put back in the delivery queue by an administrator.</summary>
+    public const string OutboxDeadLetterReplayed = "Outbox.DeadLetterReplayed";
 }
