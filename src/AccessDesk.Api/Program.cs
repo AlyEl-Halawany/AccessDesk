@@ -12,10 +12,13 @@ using Microsoft.OpenApi.Models;
 using Serilog;
 using AccessDesk.Api.Authorization;
 using AccessDesk.Api.Middleware;
+using AccessDesk.Api.Observability;
 using AccessDesk.Api.RateLimiting;
 using AccessDesk.Application;
+using AccessDesk.Application.Common.Interfaces;
 using AccessDesk.Infrastructure;
 using AccessDesk.Infrastructure.BackgroundServices;
+using AccessDesk.Infrastructure.Observability;
 using AccessDesk.Infrastructure.Persistence;
 using AccessDesk.Infrastructure.Services;
 
@@ -25,15 +28,32 @@ using IPNetwork = System.Net.IPNetwork;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Structured logging with CorrelationId enrichment
-builder.Host.UseSerilog((context, config) =>
+// Structured logging with a redaction layer in front of the sinks and a correlation id on
+// every record. The id is pushed by the request middleware and read from the ambient scope by
+// the enricher, so a record written by a background worker carries the id of the work it is
+// doing rather than "system".
+builder.Host.UseSerilog((context, services, config) =>
+{
+    // The sinks are built here instead of through WriteTo in configuration because they are
+    // wrapped: every record passes SensitiveDataRedactor before it reaches console or file, and
+    // that is the one place a call site cannot bypass.
+    var sinks = new LoggerConfiguration()
+        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{CorrelationId}] {Message:lj}{NewLine}{Exception}")
+        .WriteTo.File("logs/accessdesk-.log", rollingInterval: RollingInterval.Day)
+        .CreateLogger();
+
     config.ReadFrom.Configuration(context.Configuration)
         .Enrich.FromLogContext()
-        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] [{CorrelationId}] {Message:lj}{NewLine}{Exception}")
-        .WriteTo.File("logs/accessdesk-.log", rollingInterval: RollingInterval.Day));
+        .Enrich.With(new CorrelationIdEnricher(services.GetRequiredService<ICorrelationContext>()))
+        .WriteTo.Sink(new RedactingSink(sinks));
+});
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+
+// Tracing is off unless an OTLP endpoint is configured, so a fresh clone does not spend its
+// first requests trying to reach a collector that is not there.
+builder.Services.AddAccessDeskTracing(builder.Configuration);
 
 // Route gates are generated from the same rule book the handlers use, so an endpoint cannot be
 // opened to a role the rule behind it would refuse.
@@ -44,6 +64,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<AccessExpiryService>();
     builder.Services.AddHostedService<OutboxProcessor>();
+
+    // The session count is a database question with its own cadence, so a scrape reads a
+    // published value instead of running a COUNT against the request path's connection pool.
+    builder.Services.AddHostedService<SessionMetricsService>();
 }
 
 builder.Services.AddControllers()
@@ -144,6 +168,11 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
+// Start the meter listener before anything is measured. The collector is the listener, and a
+// lazily constructed one would silently drop every measurement taken before the first scrape,
+// which is exactly the window an incident starts in.
+app.Services.GetRequiredService<PrometheusMetricsCollector>();
+
 // First, so every later component (rate limiting, session creation, request logging) sees the
 // client address instead of the proxy's.
 app.UseForwardedHeaders();
@@ -184,6 +213,9 @@ app.MapGet("/metrics", (PrometheusMetricsCollector collector) =>
 
 if (!app.Environment.IsEnvironment("Testing"))
 {
+    // Readiness can only report a stopped processor in a host that was supposed to run one.
+    app.Services.GetRequiredService<OutboxWorkerState>().ExpectProcessor();
+
     var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AccessDeskDbContext>();

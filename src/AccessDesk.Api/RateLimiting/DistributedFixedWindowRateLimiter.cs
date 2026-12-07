@@ -22,6 +22,8 @@ namespace AccessDesk.Api.RateLimiting;
 public sealed class DistributedFixedWindowRateLimiter : RateLimiter
 {
     private readonly IDistributedStateStore _store;
+    private readonly IAccessDeskMetrics? _metrics;
+    private readonly string _policy;
     private readonly string _key;
     private readonly int _permitLimit;
     private readonly TimeSpan _window;
@@ -32,9 +34,13 @@ public sealed class DistributedFixedWindowRateLimiter : RateLimiter
         string key,
         int permitLimit,
         TimeSpan window,
-        bool failClosed)
+        bool failClosed,
+        IAccessDeskMetrics? metrics = null,
+        string policy = "unlabelled")
     {
         _store = store;
+        _metrics = metrics;
+        _policy = policy;
         _key = key;
         _permitLimit = permitLimit;
         _window = window;
@@ -57,15 +63,25 @@ public sealed class DistributedFixedWindowRateLimiter : RateLimiter
         try
         {
             var permit = await _store.IncrementFixedWindowAsync(_key, _permitLimit, _window, ct);
-            return permit.IsPermitted
-                ? DistributedRateLimitLease.Acquired(permit)
-                : DistributedRateLimitLease.Refused(permit);
+            if (permit.IsPermitted)
+                return DistributedRateLimitLease.Acquired(permit);
+
+            _metrics?.RecordRateLimitRejection(_policy, "over_limit");
+            return DistributedRateLimitLease.Refused(permit);
         }
         catch (DistributedStateUnavailableException)
         {
-            return _failClosed
-                ? DistributedRateLimitLease.Refused(TimeSpan.FromSeconds(30), "shared state unavailable; failing closed")
-                : DistributedRateLimitLease.Acquired();
+            // An outage that lets traffic through is still a decision worth counting: without
+            // this series the failure mode reads as calm traffic.
+            _metrics?.RecordRateLimitStoreOutage(_policy, _failClosed);
+
+            if (_failClosed)
+            {
+                _metrics?.RecordRateLimitRejection(_policy, "store_unavailable");
+                return DistributedRateLimitLease.Refused(TimeSpan.FromSeconds(30), "shared state unavailable; failing closed");
+            }
+
+            return DistributedRateLimitLease.Acquired();
         }
     }
 }

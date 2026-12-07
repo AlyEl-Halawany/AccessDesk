@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using AccessDesk.Application.Common.Interfaces;
+using AccessDesk.Application.Common.Observability;
 using AccessDesk.Application.Common.Outbox;
 using AccessDesk.Domain.Entities;
 
@@ -13,10 +15,23 @@ public sealed class OutboxWorkerState
 {
     private readonly object _gate = new();
 
+    /// <summary>When this process started, so "never ran" can be told from "has not run yet".</summary>
+    public DateTime CreatedAt { get; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// True when a processor is registered in this process. A readiness probe must not report
+    /// a stopped processor in a host that never had one: the test host and any deployment that
+    /// moved delivery elsewhere would fail readiness for a reason that is not a failure.
+    /// </summary>
+    public bool ProcessorExpected { get; private set; }
+
     public DateTime? LastRunStartedAt { get; private set; }
     public DateTime? LastSuccessAt { get; private set; }
     public string? LastError { get; private set; }
     public OutboxStatistics Statistics { get; private set; } = OutboxStatistics.Empty;
+
+    /// <summary>Called by the host that registers the processor.</summary>
+    public void ExpectProcessor() => ProcessorExpected = true;
 
     public void MarkStarted()
     {
@@ -62,14 +77,16 @@ public class OutboxProcessor : BackgroundService
     private readonly ILogger<OutboxProcessor> _logger;
     private readonly Func<DateTime> _clock;
     private readonly string _processorId;
+    private readonly ICorrelationContext? _correlation;
 
     public OutboxProcessor(
         IServiceScopeFactory scopeFactory,
         OutboxWorkerState state,
         IAccessDeskMetrics metrics,
         IOptions<OutboxProcessingOptions> options,
-        ILogger<OutboxProcessor> logger)
-        : this(scopeFactory, state, metrics, options.Value, logger, CreateProcessorId(), () => DateTime.UtcNow)
+        ILogger<OutboxProcessor> logger,
+        ICorrelationContext? correlation = null)
+        : this(scopeFactory, state, metrics, options.Value, logger, CreateProcessorId(), () => DateTime.UtcNow, correlation)
     {
     }
 
@@ -80,7 +97,8 @@ public class OutboxProcessor : BackgroundService
         OutboxProcessingOptions options,
         ILogger<OutboxProcessor> logger,
         string processorId,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        ICorrelationContext? correlation = null)
     {
         _scopeFactory = scopeFactory;
         _state = state;
@@ -89,6 +107,7 @@ public class OutboxProcessor : BackgroundService
         _logger = logger;
         _processorId = processorId;
         _clock = clock ?? (() => DateTime.UtcNow);
+        _correlation = correlation;
     }
 
     public string ProcessorId => _processorId;
@@ -162,6 +181,17 @@ public class OutboxProcessor : BackgroundService
 
     private async Task<OutboxOutcome> ProcessMessageAsync(OutboxMessage message, CancellationToken ct)
     {
+        // Deliver under the id of the request that queued the message, so a handler's records
+        // and this processor's records are one trail rather than two. Without it the processor
+        // would log "system" and the decision would lose its second half.
+        using var correlation = _correlation is null || string.IsNullOrEmpty(message.CorrelationId)
+            ? null
+            : _correlation.BeginScope(message.CorrelationId);
+
+        // The delivery is a child of the request that queued it, so one trace spans the decision
+        // and its side effect even though they happened minutes and threads apart.
+        using var activity = StartDeliveryActivity(message);
+
         // A fresh scope per message: a handler that leaves its context in a bad state cannot
         // affect the next message in the batch.
         using var scope = _scopeFactory.CreateScope();
@@ -198,6 +228,7 @@ public class OutboxProcessor : BackgroundService
         }
         catch (Exception ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             await store.MarkFailedAsync(message, ex.Message, _clock(), _options.RetryPolicy, ct);
             _metrics.RecordOutboxFailed();
 
@@ -215,6 +246,33 @@ public class OutboxProcessor : BackgroundService
                 message.Id, message.EventType, message.AttemptCount + 1, _options.RetryPolicy.MaxAttempts);
             return OutboxOutcome.Failed;
         }
+    }
+
+    /// <summary>
+    /// A consumer span per message. It is parented to the trace recorded on the row when the
+    /// message was queued, so the collector shows one trace for the whole decision rather than
+    /// a request trace that ends at the commit.
+    /// </summary>
+    private static Activity? StartDeliveryActivity(OutboxMessage message)
+    {
+        var name = "outbox " + message.EventType;
+
+        var activity = !string.IsNullOrWhiteSpace(message.TraceParent)
+                       && ActivityContext.TryParse(message.TraceParent, null, out var parent)
+            ? AccessDeskActivitySources.OutboxSource.StartActivity(name, ActivityKind.Consumer, parent)
+            : AccessDeskActivitySources.OutboxSource.StartActivity(name, ActivityKind.Consumer);
+
+        if (activity is null)
+            return null;
+
+        activity.SetTag("outbox.message_id", message.Id);
+        activity.SetTag("outbox.event_type", message.EventType);
+        activity.SetTag("outbox.attempt", message.AttemptCount + 1);
+
+        if (message.CorrelationId is { Length: > 0 } correlationId)
+            activity.SetTag(AccessDeskActivitySources.CorrelationTagName, correlationId);
+
+        return activity;
     }
 
     private async Task TryReleaseAsync(IOutboxStore store, OutboxMessage message)
