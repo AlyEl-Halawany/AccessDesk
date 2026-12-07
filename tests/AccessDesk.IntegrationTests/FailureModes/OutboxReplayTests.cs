@@ -14,13 +14,22 @@ using AccessDesk.Infrastructure.Persistence;
 namespace AccessDesk.IntegrationTests.FailureModes;
 
 /// <summary>
-/// FAILURE_MODES.md entry 5: a poison message dead-letters, and the documented recovery is a
-/// manual <c>UPDATE</c>. That procedure is only a recovery if it actually works on a real
-/// relational engine, and only safe if replaying the same message twice does nothing.
+/// FAILURE_MODES.md entry 5: a poison message dead-letters, and the recovery is a replay. Two
+/// promises are proven here, and they are not the same promise.
 /// <para>
-/// The engine here is SQLite with real transactions and a real unique index. The statement is
-/// the one in docs/RUNBOOK.md section 5, with the timestamp parameterised because SQLite has no
-/// <c>SYSUTCDATETIME()</c>.
+/// The first is the one that ships: the audited replay endpoint calls
+/// <see cref="EfOutboxStore.ReplayDeadLetterAsync"/>, so a replay goes through the store, and a
+/// second replay of the same message is refused by the status guard rather than restarting a
+/// message that is already in flight.
+/// </para>
+/// <para>
+/// The second is the fallback: docs/RUNBOOK.md section 5 still tells an on-call engineer to run
+/// a manual <c>UPDATE</c> when the endpoint is unavailable. A documented fallback that has never
+/// been executed is not a fallback, so that statement has its own test, run as written from its
+/// own context, with the timestamp parameterised because SQLite has no <c>SYSUTCDATETIME()</c>.
+/// </para>
+/// <para>
+/// The engine is SQLite with real transactions and a real unique index.
 /// </para>
 /// </summary>
 public class OutboxReplayTests : IAsyncLifetime
@@ -75,9 +84,10 @@ public class OutboxReplayTests : IAsyncLifetime
         (await StatusAsync(id)).Should().Be(OutboxMessageStatus.DeadLettered);
         broken.DeliveryCount.Should().Be(2);
 
-        // The documented recovery, verbatim except for the clock function.
-        var replayed = await ReplayAsync(id);
-        replayed.Should().Be(1, "the row is Pending again and claimable");
+        // The recovery that ships: the audited endpoint replays through the store, which resets
+        // the row only while it is still dead-lettered.
+        var replayed = await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now);
+        replayed.Should().BeTrue("the row is Pending again and claimable");
 
         var working = new RecordingHandler("email", EventType);
         var result = await Processor(working).RunCycleAsync();
@@ -98,18 +108,50 @@ public class OutboxReplayTests : IAsyncLifetime
         _now = _now.AddSeconds(3);
         await Processor(broken).RunCycleAsync();
 
-        (await ReplayAsync(id)).Should().Be(1);
+        (await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now)).Should().BeTrue();
         await Processor(working).RunCycleAsync();
         working.DeliveryCount.Should().Be(1);
 
-        // A second operator (or the same one, twice) runs the same statement. The WHERE clause
-        // matches nothing, so the delivered message is not pushed back into the queue and the
-        // side effect is not repeated.
-        (await ReplayAsync(id)).Should().Be(0);
+        // A second operator (or the same one, twice) asks for the same replay. The status guard
+        // refuses it, so the delivered message is not pushed back into the queue and the side
+        // effect is not repeated.
+        (await new EfOutboxStore(_db).ReplayDeadLetterAsync(id, _now)).Should().BeFalse();
         (await StatusAsync(id)).Should().Be(OutboxMessageStatus.Processed);
 
         await Processor(working).RunCycleAsync();
         working.DeliveryCount.Should().Be(1, "a replayed-and-delivered message stays delivered");
+    }
+
+    [Fact]
+    public async Task The_documented_manual_replay_statement_still_works()
+    {
+        var id = await SeedAsync();
+        var broken = new RecordingHandler("email", EventType, () => throw new InvalidOperationException("SMTP rejected the recipient"));
+
+        await Processor(broken).RunCycleAsync();
+        _now = _now.AddSeconds(3);
+        await Processor(broken).RunCycleAsync();
+
+        (await StatusAsync(id)).Should().Be(OutboxMessageStatus.DeadLettered);
+
+        // Run the runbook statement exactly as an operator would: from their own connection,
+        // outside the application's change tracker. This is why the test exists separately from
+        // the two above - it proves the fallback, not the endpoint.
+        await using (var operatorDb = new OutboxProbeContext(_options))
+        {
+            (await ReplayAsync(operatorDb, id)).Should().Be(1, "the statement matches the dead-lettered row");
+        }
+
+        // The application's tracker never saw that UPDATE, so drop what it holds. A real
+        // processor cycle builds a fresh scope and reads the row from the database.
+        _db.ChangeTracker.Clear();
+
+        var working = new RecordingHandler("email", EventType);
+        var result = await Processor(working).RunCycleAsync();
+
+        result.Processed.Should().Be(1);
+        working.DeliveryCount.Should().Be(1);
+        (await StatusAsync(id)).Should().Be(OutboxMessageStatus.Processed);
     }
 
     private async Task<long> SeedAsync()
@@ -123,8 +165,8 @@ public class OutboxReplayTests : IAsyncLifetime
         return message.Id;
     }
 
-    private async Task<int> ReplayAsync(long id) =>
-        await _db.Database.ExecuteSqlRawAsync(
+    private async Task<int> ReplayAsync(OutboxProbeContext db, long id) =>
+        await db.Database.ExecuteSqlRawAsync(
             """
             UPDATE OutboxMessages
             SET Status = 'Pending',
