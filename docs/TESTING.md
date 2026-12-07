@@ -4,9 +4,9 @@ What each tier is for, what it actually proves, and where the honest gaps are. T
 suite follows: a test names the engine it ran on, because "passes" means different things on EF
 InMemory, SQLite and SQL Server.
 
-The counts in `HANDOFF.md` are from the session that last ran the suite. This document was
-written by reading the tests, not by re-running them, and it does not restate numbers it did not
-observe.
+This document was written by reading the tests, not by re-running them, and it does not restate
+numbers it did not observe. 281 test cases are declared across 65 files; CI runs them against SQL
+Server 2022 and Redis 7 services.
 
 ## The tiers
 
