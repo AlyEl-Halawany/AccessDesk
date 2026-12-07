@@ -51,17 +51,18 @@ authorises happens once.
 
 | Signal | Where |
 | --- | --- |
-| `accessdesk_outbox_processed` | `/metrics`, incremented per delivered message |
-| `accessdesk_outbox_failed` | `/metrics`, incremented per failed attempt |
-| `accessdesk_outbox_dead_lettered` | `/metrics`, incremented when a message exhausts its attempts |
+| `accessdesk_outbox_processed_total` | `/metrics`, incremented per delivered message |
+| `accessdesk_outbox_failed_total` | `/metrics`, incremented per failed attempt |
+| `accessdesk_outbox_dead_lettered_total` | `/metrics`, incremented when a message exhausts its attempts |
 | `accessdesk_outbox_lag_seconds` | `/metrics`, gauge: age of the oldest undelivered message |
-| `outbox` check | `/health/ready`, degraded on dead letters or lag over `Outbox:LagThreshold` |
+| `outbox` check | `/health/ready`: Degraded on dead letters or lag over `Outbox:LagThreshold` (5 min), Unhealthy past `Outbox:LagCriticalThreshold` (30 min) or when no cycle has started for `Outbox:ProcessorStaleAfter` (2 min) |
 
-Names are the instrument name with dots replaced by underscores, and there is no `_total`
-suffix. The counters are in-process and only appear once something has been counted, so a fresh
-instance shows nothing until its first cycle. Each instance reports its own numbers; the
-readiness payload is only as fresh as that instance's last completed cycle, which is why the
-outbox table is the authoritative source in an incident (see
+Names are the instrument name with dots replaced by underscores. Counters keep the `_total`
+suffix because that is the Prometheus convention for a monotonic counter, and every family is
+declared at zero, so a fresh instance shows `0` rather than an absent metric. Each instance
+reports its own numbers, and the lag and counters in the readiness payload are only as fresh as
+that instance's last completed cycle, which is why the outbox table is the authoritative source
+in an incident (see
 [Failure Modes](FAILURE_MODES.md) entries 3 to 5 and [Runbook](RUNBOOK.md) section 5).
 
 `Outbox:LagThreshold` defaults to five minutes. `Outbox:BatchSize`, `Outbox:PollInterval` and
@@ -82,6 +83,9 @@ outbox table is the authoritative source in an incident (see
 | Two processors never double-process a row | `OutboxProcessorTests.TwoProcessorsRunningAtOnce_DeliverEachMessageExactlyOnce` | Fake store, processor logic |
 | A duplicate delivery produces one side effect | `OutboxHandlerIdempotencyTests` | Fake receipt store that models the unique index |
 | Readiness degrades on lag and dead letters | `OutboxHealthCheckTests` | Health check logic |
+| Readiness fails when the processor stops, and stays green while it is merely behind | `OutboxHealthCheckTests` | Health check logic |
+| A message claimed by a processor that died is reclaimed after the lease lapses, once, with its attempt count untouched | `OutboxLeaseRecoveryTests` | Real relational (SQLite), real lease columns |
+| The documented dead-letter replay delivers, and a second replay of the same message is a no-op | `OutboxReplayTests` | Real relational (SQLite), real unique index |
 
 The fake store stands in for atomic claiming, not for the database. The conditional `UPDATE`
 that the fake imitates with a lock is exercised against a real relational engine in

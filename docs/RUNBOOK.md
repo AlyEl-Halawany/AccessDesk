@@ -45,6 +45,7 @@ Reading the result:
 | `database: Unhealthy` | SQL Server unreachable | §7 |
 | `outbox: Degraded` with `deadLettered > 0` | poison message | §5 |
 | `outbox: Degraded` with `lagSeconds` high | delivery behind | §5 |
+| `outbox: Unhealthy` with `lagSeconds` past the critical threshold, or a stale `lastCycleStartedAt` | delivery stopped, not slowed | §5 |
 | `smtp: Degraded` | mail relay down; workflows unaffected | §9 |
 | `expiry_worker: Degraded` | expiry cycle failing or dead-lettering | §9 |
 | all green but writes 500 | read the log for the exception class | §3, §6 |
@@ -82,7 +83,7 @@ must be configured before a second instance exists, and `/health/ready` must rep
 | `database` | ready | `CanConnectAsync` returned true | the schema is current, or writes are fast |
 | `distributed_state` | ready | store reachable, or process-local (Degraded) | the store has data in it |
 | `expiry_worker` | ready | last cycle completed without dead letters | the worker is running right now |
-| `outbox` | ready | last cycle saw no dead letters and low lag | the processor is still running (see §5) |
+| `outbox` | ready | a cycle started within `ProcessorStaleAfter`, no dead letters, lag under the degraded threshold | the processor is still running (see §5) |
 | `smtp` | ready | TCP connect to the relay succeeded | mail will be accepted |
 
 ---
@@ -170,8 +171,10 @@ A lapsed lease is claimable again, so those rows self-heal within the lease dura
 If they persist, no processor is running: restart the API instance. Claiming is conditional, so a
 restart cannot double-deliver a row that another instance still holds.
 
-`/health/ready` reports the **last completed cycle**, so it can be stale. Treat it as a hint and
-the table as the answer.
+`/health/ready` reports the **last completed cycle** for lag and counters, so those numbers can be
+stale; the check no longer trusts that snapshot for liveness, and reports `outbox: Unhealthy` when
+no cycle has *started* for `Outbox:ProcessorStaleAfter` (2 minutes). Use the table when you want
+the numbers rather than the verdict.
 
 ### A poison message
 
