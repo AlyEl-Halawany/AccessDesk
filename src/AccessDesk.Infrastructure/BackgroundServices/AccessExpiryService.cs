@@ -63,7 +63,7 @@ public sealed class ExpiryWorkerState
 /// <para>
 /// The worker runs in every API instance, so the candidate list it reads is the list every
 /// other instance reads too. Before doing any work on a grant it claims that grant with a
-/// conditional update (<see cref="IAccessRequestExpiryStore"/>); a grant another instance has
+/// row-version-guarded update (<see cref="IAccessRequestExpiryStore"/>); a grant another instance has
 /// claimed is skipped, not expired again. That is the same shape the outbox uses to lease a
 /// message, and it replaces the previous select-then-update loop, which relied on the row
 /// version to fail the loser and counted that failure as an expiry failure.
@@ -132,7 +132,7 @@ public class AccessExpiryService : BackgroundService
             foreach (var requestId in candidates)
             {
                 // Claim before touching the row. Another instance running this cycle at the same
-                // moment loses this update and skips the grant instead of expiring it twice.
+                // moment loses the row-version check and skips the grant instead of expiring it twice.
                 if (!await expiryStore.TryClaimAsync(requestId, WorkerId, _clock(), ClaimLease, ct))
                 {
                     skipped++;
