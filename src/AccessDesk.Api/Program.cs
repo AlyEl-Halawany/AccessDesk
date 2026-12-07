@@ -12,6 +12,7 @@ using Microsoft.OpenApi.Models;
 using Serilog;
 using AccessDesk.Api.Authorization;
 using AccessDesk.Api.Middleware;
+using AccessDesk.Api.Observability;
 using AccessDesk.Api.RateLimiting;
 using AccessDesk.Application;
 using AccessDesk.Application.Common.Interfaces;
@@ -49,6 +50,10 @@ builder.Host.UseSerilog((context, services, config) =>
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+
+// Tracing is off unless an OTLP endpoint is configured, so a fresh clone does not spend its
+// first requests trying to reach a collector that is not there.
+builder.Services.AddAccessDeskTracing(builder.Configuration);
 
 // Route gates are generated from the same rule book the handlers use, so an endpoint cannot be
 // opened to a role the rule behind it would refuse.
