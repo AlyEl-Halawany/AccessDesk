@@ -49,10 +49,6 @@ export const AccessReviewsPage: React.FC = () => {
   const [campaignAction, setCampaignAction] = useState<'close' | 'reopen' | null>(null);
   const [campaignError, setCampaignError] = useState('');
 
-  const openCampaignId = selected?.kind === 'campaign' && isAdmin ? selected.campaign.id : null;
-  const { data: campaignDetail } = useCampaign(openCampaignId);
-  const outstanding = (campaignDetail?.items ?? []).filter((item) => item.decision === null).map((item) => item.id);
-
   const groups = useMemo(() => {
     const list: { title: string; items: Item[] }[] = [];
     const open = (campaigns ?? []).filter((campaign) => !campaign.isCompleted);
@@ -72,6 +68,10 @@ export const AccessReviewsPage: React.FC = () => {
   const flat = groups.flatMap((group) => group.items);
   const { index, setIndex } = useListKeys(flat.length, (i) => setIndex(i));
   const selected = flat[Math.min(index, Math.max(0, flat.length - 1))];
+  const openCampaignId = selected?.kind === 'campaign' && isAdmin ? selected.campaign.id : null;
+  const { data: campaignDetail } = useCampaign(openCampaignId);
+  const outstanding = (campaignDetail?.items ?? []).filter((item) => item.decision === null).map((item) => item.id);
+
 
   const submitDecision = async () => {
     if (!pending) return;
@@ -422,7 +422,6 @@ export const AccessReviewsPage: React.FC = () => {
             <button
               type="button"
               className={`${s.btn} ${s.btnPrimary}`}
-              disabled={start.isPending || campaignName.trim().length < 3}
               disabled={
                 start.isPending ||
                 campaignName.trim().length < 3 ||
