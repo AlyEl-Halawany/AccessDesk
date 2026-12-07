@@ -15,6 +15,8 @@ observe.
 | Unit | `tests/AccessDesk.UnitTests` | none | rules, state machines, retry policy, handler decisions, serialization, and the SQL Server schema's delete topology (generated DDL, nothing executed) |
 | Integration (pipeline) | `tests/AccessDesk.IntegrationTests` | EF InMemory, in-process HTTP | the real middleware, auth and authorization pipeline over the real handlers |
 | Contract (seam) | `AccessDesk.IntegrationTests/Oidc`, `MultiInstance/InMemoryDistributedStateStoreTests` | loopback HTTP, an in-memory store | a protocol or an interface behaves as its callers assume |
+| Contract (SCIM target) | `Scim/ScimProvisioningTests` | a real Kestrel server on loopback | the SCIM client and the provisioning handler against a target that refuses requests, lags its reads, ignores a write while answering 200, and applies a create then answers 500; the real outbox processor, its backoff and its dead-lettering, driven by a clock the test controls |
+| Volume | `CertificationVolumeTests` | EF InMemory | a 3000-item campaign scoped, bulk-decided, closed on non-response and reopened with its decisions intact, with the timings printed |
 | Real relational | `OutboxTransactionTests`, `MultiInstance/*` | SQLite in shared-cache mode | transactions, unique indexes, conditional updates |
 | Real SQL Server | `SqlServerConcurrencyTests`, `SqlServerOutboxTests` | SQL Server | `rowversion`, and the production schema doing what SQLite did |
 | Real Redis | `RedisMultiInstanceTests` | Redis | the Lua scripts, TTLs and wire behaviour |

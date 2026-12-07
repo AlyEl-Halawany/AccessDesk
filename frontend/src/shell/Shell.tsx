@@ -63,11 +63,13 @@ export const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     const governance: NavItem[] = [
       ...(isApprover ? [{ to: '/approvals', label: 'Approvals', group: 'Governance', count: pending?.totalCount }] : []),
       ...(isReviewer ? [{ to: '/reviews', label: 'Access reviews', group: 'Governance', count: reviewItems?.length }] : []),
+      ...(isAdmin ? [{ to: '/security', label: 'Security queue', group: 'Governance' }] : []),
     ];
     const admin: NavItem[] = isAdmin
       ? [
           { to: '/applications', label: 'Applications', group: 'Administration' },
           { to: '/jml', label: 'Lifecycle', group: 'Administration' },
+          { to: '/provisioning', label: 'Provisioning', group: 'Administration' },
           { to: '/audit-logs', label: 'Audit log', group: 'Administration' },
         ]
       : [];
