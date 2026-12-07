@@ -56,6 +56,7 @@ public static class AuditActions
     public const string AccessReviewNonResponseRevoked = "AccessReview.NonResponseRevoked";
 
     public const string ProvisioningTargetCreated = "ProvisioningTarget.Created";
+    public const string ProvisioningTargetDisabled = "ProvisioningTarget.Disabled";
     public const string ProvisioningApplied = "Provisioning.Applied";
     public const string ProvisioningFailed = "Provisioning.Failed";
     public const string ProvisioningReconciled = "Provisioning.Reconciled";
