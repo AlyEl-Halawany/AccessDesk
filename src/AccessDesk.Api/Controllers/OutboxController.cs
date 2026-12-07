@@ -110,11 +110,7 @@ public class OutboxController : ControllerBase
             return NotFound(new { message = $"Outbox message {id} does not exist." });
 
         if (!message.IsDeadLettered)
-            return Conflict(new
-            {
-                message = $"Outbox message {id} is {message.Status}, not DeadLettered. Only a dead letter can be replayed.",
-                status = message.Status.ToString()
-            });
+            return NotADeadLetter(id, message.Status.ToString());
 
         var replayed = false;
         try
@@ -146,11 +142,7 @@ public class OutboxController : ControllerBase
         }
 
         if (!replayed)
-            return Conflict(new
-            {
-                message = $"Outbox message {id} is no longer dead-lettered; another replay already put it back in the queue.",
-                status = "Pending"
-            });
+            return NotADeadLetter(id, nameof(Domain.Enums.OutboxMessageStatus.Pending));
 
         return Ok(new
         {
@@ -160,6 +152,23 @@ public class OutboxController : ControllerBase
             message = "Dead letter replayed; the processor will deliver it on its next cycle."
         });
     }
+
+    /// <summary>
+    /// The one refusal a replay can meet: the row is no longer a dead letter, either because it
+    /// never was one or because another operator replayed it first. The body names the message so
+    /// the caller can tell which row it lost.
+    /// </summary>
+    private ObjectResult NotADeadLetter(long id, string status) =>
+        Problem(
+            detail: $"Outbox message {id} is {status}, not DeadLettered. Only a dead letter can be replayed.",
+            instance: $"/api/outbox/dead-letters/{id}",
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Outbox message is not a dead letter",
+            extensions: new Dictionary<string, object?>
+            {
+                ["messageId"] = id,
+                ["outboxStatus"] = status
+            });
 }
 
 public record DeadLetterDto(
