@@ -17,7 +17,7 @@ public class OutboxSerializerTests
         IDomainEvent[] events =
         [
             new RequestSubmittedEvent(1, 2, 3, AccessLevel.Write, true, occurredAt),
-            new RequestApprovedEvent(1, 2, 3, true, RequestStatus.Approved, occurredAt),
+            new RequestApprovedEvent(1, 2, 9, 3, true, RequestStatus.Approved, occurredAt),
             new RequestRejectedEvent(1, 2, 3, "not needed", true, occurredAt),
             new AccessExpiredEvent(1, 2, 3, occurredAt),
             new SodConflictDetectedEvent(1, 2, 3, AccessLevel.Admin, true, "conflict", occurredAt),

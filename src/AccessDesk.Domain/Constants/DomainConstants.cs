@@ -25,6 +25,8 @@ public static class EntityTypes
     public const string AccessReview = "AccessReview";
     public const string AccessReviewItem = "AccessReviewItem";
     public const string SodConflict = "SodConflict";
+    public const string ProvisioningTarget = "ProvisioningTarget";
+    public const string ProvisionedIdentity = "ProvisionedIdentity";
 }
 
 public static class AuditActions
@@ -49,6 +51,15 @@ public static class AuditActions
     public const string AccessReviewStarted = "AccessReview.Started";
     public const string AccessReviewItemConfirmed = "AccessReviewItem.Confirmed";
     public const string AccessReviewItemRevoked = "AccessReviewItem.Revoked";
+    public const string AccessReviewClosed = "AccessReview.Closed";
+    public const string AccessReviewReopened = "AccessReview.Reopened";
+    public const string AccessReviewNonResponseRevoked = "AccessReview.NonResponseRevoked";
+
+    public const string ProvisioningTargetCreated = "ProvisioningTarget.Created";
+    public const string ProvisioningTargetDisabled = "ProvisioningTarget.Disabled";
+    public const string ProvisioningApplied = "Provisioning.Applied";
+    public const string ProvisioningFailed = "Provisioning.Failed";
+    public const string ProvisioningReconciled = "Provisioning.Reconciled";
 
     public const string JmlJoiner = "JML.Joiner";
     public const string JmlMover = "JML.Mover";

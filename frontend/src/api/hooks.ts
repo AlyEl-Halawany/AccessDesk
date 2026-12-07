@@ -10,8 +10,13 @@ import type {
   FlaggedRequest,
   NotificationPage,
   Paged,
+  CampaignDetail,
+  ProvisionedIdentityPage,
+  ProvisioningTarget,
+  ReconciliationReport,
   ReviewCampaign,
   ReviewItem,
+  SecurityQueue,
   SodRule,
 } from './types';
 
@@ -32,6 +37,10 @@ export const qk = {
   notifications: ['notifications'] as const,
   unreadCount: ['unread-count'] as const,
   directory: ['directory'] as const,
+  securityQueue: (filter: string) => ['security-queue', filter] as const,
+  provisioningTargets: ['provisioning-targets'] as const,
+  provisionedIdentities: (targetId: number, driftOnly: boolean) => ['provisioned-identities', targetId, driftOnly] as const,
+  campaign: (id: number) => ['campaign', id] as const,
 };
 
 /** Anything that changes a request invalidates the same set of views. */
@@ -253,7 +262,14 @@ export function useDecideReviewItem() {
 export function useStartCampaign() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name: string; dueInDays: number }) => apiClient.post('/api/reviews', body),
+    mutationFn: (body: {
+      name: string;
+      dueInDays: number;
+      scope: 'AllActiveGrants' | 'Application' | 'Manager';
+      applicationId: number | null;
+      managerId: number | null;
+      revokeOnNonResponse: boolean;
+    }) => apiClient.post('/api/reviews', body),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: qk.campaigns });
       client.invalidateQueries({ queryKey: qk.reviewItems });
@@ -355,6 +371,133 @@ export function useMarkAllNotificationsRead() {
     onSuccess: () => {
       client.invalidateQueries({ queryKey: qk.notifications });
       client.invalidateQueries({ queryKey: qk.unreadCount });
+    },
+  });
+}
+
+/* ------------------------------------------------------- security queue */
+
+export function useSecurityQueue(options: { limit?: number; band?: string; kind?: string } = {}, enabled = true) {
+  const { limit = 200, band, kind } = options;
+  const filter = `${limit}|${band ?? ''}|${kind ?? ''}`;
+  return useQuery({
+    queryKey: qk.securityQueue(filter),
+    queryFn: async () => {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (band) params.set('band', band);
+      if (kind) params.set('kind', kind);
+      return (await apiClient.get<SecurityQueue>(`/api/security/queue?${params.toString()}`)).data;
+    },
+    placeholderData: (previous) => previous,
+    enabled,
+  });
+}
+
+/* ---------------------------------------------------------- provisioning */
+
+export function useProvisioningTargets(enabled = true) {
+  return useQuery({
+    queryKey: qk.provisioningTargets,
+    queryFn: async () => (await apiClient.get<ProvisioningTarget[]>('/api/provisioning/targets')).data,
+    enabled,
+  });
+}
+
+export function useProvisionedIdentities(targetId: number | null, driftOnly = false) {
+  return useQuery({
+    queryKey: qk.provisionedIdentities(targetId ?? 0, driftOnly),
+    queryFn: async () =>
+      (
+        await apiClient.get<ProvisionedIdentityPage>(
+          `/api/provisioning/targets/${targetId}/identities?pageSize=200${driftOnly ? '&driftOnly=true' : ''}`,
+        )
+      ).data,
+    enabled: targetId != null,
+  });
+}
+
+export function useReconcileTarget() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (targetId: number) =>
+      (await apiClient.post<ReconciliationReport>(`/api/provisioning/targets/${targetId}/reconcile`)).data,
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ['provisioning-targets'] });
+      client.invalidateQueries({ queryKey: ['provisioned-identities'] });
+      client.invalidateQueries({ queryKey: ['audit-logs'] });
+    },
+  });
+}
+
+export function useResyncIdentity() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ targetId, userId }: { targetId: number; userId: number }) =>
+      apiClient.post(`/api/provisioning/targets/${targetId}/identities/${userId}/resync`),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['provisioned-identities'] }),
+  });
+}
+
+/* ---------------------------------------------- review campaign lifecycle */
+
+export function useCampaign(id: number | null) {
+  return useQuery({
+    queryKey: qk.campaign(id ?? 0),
+    queryFn: async () => (await apiClient.get<CampaignDetail>(`/api/reviews/${id}?page=1&pageSize=200`)).data,
+    enabled: id != null,
+  });
+}
+
+export function useBulkDecide() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ campaignId, itemIds, confirm, note }: { campaignId: number; itemIds: number[]; confirm: boolean; note: string }) =>
+      (
+        await apiClient.post<{ decided: number; revokedRequests: number; skipped: { itemId: number; reason: string }[] }>(
+          `/api/reviews/${campaignId}/items/bulk-decide`,
+          { itemIds, confirm, note },
+        )
+      ).data,
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: qk.campaigns });
+      client.invalidateQueries({ queryKey: ['campaign'] });
+      client.invalidateQueries({ queryKey: qk.reviewItems });
+      client.invalidateQueries({ queryKey: qk.dashboard });
+      client.invalidateQueries({ queryKey: qk.myAccess });
+      client.invalidateQueries({ queryKey: ['audit-logs'] });
+    },
+  });
+}
+
+export function useCloseCampaign() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ campaignId, reason }: { campaignId: number; reason: string }) =>
+      (
+        await apiClient.post<{ undecidedAtClose: number; revokedOnNonResponse: number; revokedWithoutActiveGrant: number }>(
+          `/api/reviews/${campaignId}/close`,
+          { reason },
+        )
+      ).data,
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: qk.campaigns });
+      client.invalidateQueries({ queryKey: ['campaign'] });
+      client.invalidateQueries({ queryKey: qk.dashboard });
+      client.invalidateQueries({ queryKey: ['audit-logs'] });
+    },
+  });
+}
+
+export function useReopenCampaign() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ campaignId, reselect }: { campaignId: number; reselect: boolean }) =>
+      (
+        await apiClient.post<{ reopenCount: number; itemsAdded: number }>(`/api/reviews/${campaignId}/reopen`, { reselect })
+      ).data,
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: qk.campaigns });
+      client.invalidateQueries({ queryKey: ['campaign'] });
     },
   });
 }

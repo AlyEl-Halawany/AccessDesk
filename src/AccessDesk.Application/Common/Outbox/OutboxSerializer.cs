@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AccessDesk.Application.Common.Outbox.Messages;
+using AccessDesk.Application.Provisioning;
 using AccessDesk.Domain.Events;
 
 namespace AccessDesk.Application.Common.Outbox;
@@ -25,7 +26,8 @@ public sealed class OutboxSerializer : IOutboxSerializer
         [nameof(AccessExpiredEvent)] = typeof(AccessExpiredEvent),
         [nameof(SodConflictDetectedEvent)] = typeof(SodConflictDetectedEvent),
         [nameof(LeaverProcessedEvent)] = typeof(LeaverProcessedEvent),
-        [nameof(EmailDispatchRequested)] = typeof(EmailDispatchRequested)
+        [nameof(EmailDispatchRequested)] = typeof(EmailDispatchRequested),
+        [nameof(ProvisioningRequested)] = typeof(ProvisioningRequested)
     };
 
     public OutboxEnvelope Serialize(object message)

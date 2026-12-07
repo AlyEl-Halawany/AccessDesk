@@ -22,6 +22,8 @@ const AccessReviewsPage = lazy(() => import('./pages/AccessReviewsPage').then((m
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage })));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
 const JmlPage = lazy(() => import('./pages/JmlPage').then((m) => ({ default: m.JmlPage })));
+const SecurityQueuePage = lazy(() => import('./pages/SecurityQueuePage').then((m) => ({ default: m.SecurityQueuePage })));
+const ProvisioningPage = lazy(() => import('./pages/ProvisioningPage').then((m) => ({ default: m.ProvisioningPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -103,6 +105,22 @@ export function App() {
               element={
                 <GuardedPage roles={['SecurityAdmin']}>
                   <JmlPage />
+                </GuardedPage>
+              }
+            />
+            <Route
+              path="/security"
+              element={
+                <GuardedPage roles={['SecurityAdmin']}>
+                  <SecurityQueuePage />
+                </GuardedPage>
+              }
+            />
+            <Route
+              path="/provisioning"
+              element={
+                <GuardedPage roles={['SecurityAdmin']}>
+                  <ProvisioningPage />
                 </GuardedPage>
               }
             />

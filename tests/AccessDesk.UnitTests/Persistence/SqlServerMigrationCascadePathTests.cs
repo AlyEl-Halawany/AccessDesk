@@ -47,6 +47,12 @@ public class SqlServerMigrationCascadePathTests
         "FK_AspNetUserTokens_AspNetUsers_UserId: AspNetUserTokens -> AspNetUsers",
         "FK_Notifications_AspNetUsers_RecipientId: Notifications -> AspNetUsers",
         "FK_OutboxDeliveryReceipts_OutboxMessages_OutboxMessageId: OutboxDeliveryReceipts -> OutboxMessages",
+        // A provisioning link describes one person in one target, so it has no meaning without
+        // either of them and both deletes take it with them. Neither row is deleted by the
+        // product (a leaver deactivates, an application is soft deleted), so this graph is what a
+        // hard delete would need rather than a path the product runs.
+        "FK_ProvisionedIdentities_AspNetUsers_UserId: ProvisionedIdentities -> AspNetUsers",
+        "FK_ProvisionedIdentities_ProvisioningTargets_ProvisioningTargetId: ProvisionedIdentities -> ProvisioningTargets",
         "FK_RefreshTokens_UserSessions_SessionId: RefreshTokens -> UserSessions",
         "FK_UserSessions_AspNetUsers_UserId: UserSessions -> AspNetUsers",
     };
