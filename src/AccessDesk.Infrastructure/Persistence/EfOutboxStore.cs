@@ -115,15 +115,37 @@ public sealed class EfOutboxStore : IOutboxStore
             .ToListAsync(ct);
     }
 
+    /// <summary>
+    /// Puts a dead-lettered message back in the delivery queue. The reset is written whole, not
+    /// only where the caller's tracker sees a change, so a replay cannot leave a stale lease or
+    /// attempt count behind and hand the processor a row it will not claim.
+    /// <para>
+    /// The status is the concurrency token, so this only lands while the row is still
+    /// dead-lettered: two operators replaying the same message at once produce one replay, and
+    /// the loser is refused instead of resetting a message already back in flight.
+    /// </para>
+    /// <para>
+    /// A request scope starts with an empty tracker, so the shipping path is correct today. This
+    /// does not depend on that staying true: a caller that already tracks the row gets the same
+    /// complete reset.
+    /// </para>
+    /// </summary>
     public async Task<bool> ReplayDeadLetterAsync(long messageId, DateTime now, CancellationToken ct = default)
     {
-        // The row's status is a concurrency token, so this update only lands while the row is
-        // still dead-lettered. Two operators replaying the same message at once therefore
-        // produce one replay: the loser's UPDATE matches no rows and EF reports the conflict,
-        // which the caller turns into a refusal instead of a second reset.
         var tracked = await Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
         if (tracked is null || !tracked.Replay(now))
             return false;
+
+        // Every property is written, because the tracker may hold values from before another
+        // writer touched the row and would otherwise leave them out of the UPDATE. A partial
+        // write is how a replay silently leaves the claim's lease in place and the message
+        // unclaimable until that lease lapses.
+        var entry = _db.Entry(tracked);
+        foreach (var property in entry.Properties)
+        {
+            if (!property.Metadata.IsKey())
+                property.IsModified = true;
+        }
 
         await _db.SaveChangesAsync(ct);
         return true;
