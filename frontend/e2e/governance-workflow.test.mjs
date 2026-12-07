@@ -35,14 +35,16 @@ test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain veri
     await login('Alice Manager');
     await page.goto(`${baseUrl}/approvals`);
     const managerCard = page.getByText(uniqueJustification).locator('xpath=../..');
-    await managerCard.getByRole('button', { name: 'Approve' }).click();
+    await managerCard.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByRole('button', { name: 'Approve request' }).click();
     await page.getByText(uniqueJustification).waitFor({ state: 'detached' });
 
     // 3. AppOwner approval
     await login('Bob Owner');
     await page.goto(`${baseUrl}/approvals`);
     const ownerCard = page.getByText(uniqueJustification).locator('xpath=../..');
-    await ownerCard.getByRole('button', { name: 'Approve' }).click();
+    await ownerCard.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByRole('button', { name: 'Approve request' }).click();
     await page.getByText(uniqueJustification).waitFor({ state: 'detached' });
 
     // 4. SecurityAdmin verifies audit log hash chain, catalog/SoD, and JML console
