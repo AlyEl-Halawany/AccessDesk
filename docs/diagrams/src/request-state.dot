@@ -1,0 +1,36 @@
+digraph state {
+  graph [rankdir=TB, splines=polyline, nodesep=0.5, ranksep=0.55, fontname="Helvetica", fontsize=11, pad=0.2];
+  node  [shape=box, style="rounded,filled", fillcolor="#f7f7f5", color="#555555", fontname="Helvetica", fontsize=11, margin="0.16,0.08"];
+  edge  [color="#444444", fontname="Helvetica", fontsize=9, arrowsize=0.7];
+
+  start [shape=circle, label="", width=0.22, style=filled, fillcolor="#555555"];
+  pm    [label="PendingManager"];
+  po    [label="PendingOwner"];
+  ok    [label="Approved", fillcolor="#e8f0e8"];
+  exp   [label="Expired", fillcolor="#eeeeee"];
+  rej   [label="Rejected", fillcolor="#f6e3e3"];
+  can   [label="Cancelled", fillcolor="#eeeeee"];
+  flag  [label="FlaggedForReview", fillcolor="#fdf3e0"];
+
+  start -> pm   [label=" submit, no advisory SoD"];
+  start -> flag [label=" submit, advisory SoD"];
+  flag -> pm    [label=" SecurityAdmin clears"];
+  flag -> rej   [label=" SecurityAdmin rejects"];
+  pm -> po      [label=" manager approves"];
+  pm -> rej     [label=" manager rejects\n (reason required)", constraint=false];
+  po -> ok      [label=" owner approves"];
+  po -> rej     [label=" owner rejects\n (reason required)"];
+  ok -> exp      [label=" expiry worker,\n review revoke, leaver"];
+
+  pm -> can [label=" cancel", constraint=false, style=dashed];
+  po -> can [label=" cancel", constraint=false, style=dashed];
+  ok -> can [label=" cancel", constraint=false, style=dashed];
+  note [shape=note, fillcolor="#ffffff", fontsize=10, label="The requester may cancel from any open state:\nFlaggedForReview, PendingManager, PendingOwner, Approved."];
+  note -> can [style=dotted, arrowhead=none];
+
+  { rank=same; start; }
+  { rank=same; flag; pm; rej; }
+  { rank=same; po; }
+  { rank=same; ok; can; }
+  { rank=same; exp; }
+}
