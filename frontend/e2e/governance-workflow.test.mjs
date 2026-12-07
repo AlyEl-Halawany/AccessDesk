@@ -59,7 +59,7 @@ test('end-to-end governance: RBAC guard, multi-stage approvals, audit chain veri
 
     await page.goto(`${baseUrl}/jml`);
     await page.getByRole('heading', { name: 'Lifecycle' }).waitFor();
-    await page.getByText('Charlie Dev').waitFor();
+    await page.getByText('Charlie Dev', { exact: true }).first().waitFor();
   } finally {
     await browser.close();
   }
