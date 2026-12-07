@@ -1,296 +1,205 @@
 # AccessDesk
 
-[![CI](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyEl-Halawany/AccessDesk/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+Access governance for a company that has to prove who approved what. People request access to an
+application at a level, for a number of days. A manager approves, then the application's owner
+approves. Grants expire. Every decision lands in a hash-chained audit log. There is a second factor,
+a session list you can kill from either side, separation-of-duties rules, access review campaigns,
+and a background worker that pushes changes into downstream systems over SCIM.
 
-AccessDesk is an enterprise **Identity Governance and Administration (IGA)** platform built with **.NET 10**, **SQL Server**, and **React 19**. It governs the full entitlement lifecycle: time-bound access requests, two-stage manager/owner approvals, Separation of Duties (SoD) controls, Joiner/Mover/Leaver (JML) automation, periodic access certification campaigns, automated expiration, and a tamper-evident hash-chained audit log.
+.NET 10 API, SQL Server, React SPA, Redis for the state that has to agree across instances.
 
-| Executive Dashboard | Manager Approval Inbox |
-|---|---|
-| ![AccessDesk dashboard](docs/screenshots/dashboard-redesigned.png) | ![Manager approval inbox](docs/screenshots/approval-inbox-redesigned.png) |
+![Request state machine](docs/diagrams/request-state.png)
 
-<details>
-<summary>View eight additional UI screens across Employee, AppOwner, and SecurityAdmin workflows</summary>
+## What you need
 
-| Screen | Screenshot |
-|---|---|
-| Login | ![Login](docs/screenshots/login-redesigned.png) |
-| New access request | ![New request](docs/screenshots/new-request-redesigned.png) |
-| Application-owner inbox | ![Application-owner inbox](docs/screenshots/approval-inbox-owner-redesigned.png) |
-| My active access | ![My access](docs/screenshots/my-access-redesigned.png) |
-| Audit log & chain verification | ![Audit log](docs/screenshots/audit-log-redesigned.png) |
-| Applications, SoD & conflict queue | ![Applications and SoD](docs/screenshots/applications-redesigned.png) |
-| JML lifecycle console | ![JML console](docs/screenshots/jml-console-redesigned.png) |
-| Access review campaigns | ![Access reviews](docs/screenshots/access-reviews-redesigned.png) |
+| Thing | Version | Why |
+| --- | --- | --- |
+| .NET SDK | 10.0 | the API and the tests |
+| Node.js | 22 or newer | the SPA and its build |
+| SQL Server | 2022 | the only durable store. Docker is the easy way on macOS and Linux |
+| Redis | 7 | optional for one instance, required for two. Without it the API runs and readiness reports `distributed_state: Degraded` |
+| Docker + Compose | any recent | optional, for the all-in-one path |
 
-</details>
+`dotnet build` and `dotnet test` also need the .NET 10 SDK only. Nothing else is required to read
+the code.
 
----
+## Run it, path A: everything in Compose
 
-## Core Capabilities
+Four containers: SQL Server, Redis, MailHog, the API. A fifth serves the built SPA.
 
-| Domain | Implemented Behavior |
-|---|---|
-| **Access Requests & Two-Stage Workflow** | Employees submit application, access level (`Read`/`Write`/`Admin`), duration (`1–365` days), and justification (`>= 20` chars). Approvals follow `PendingManager → PendingOwner → Approved`, with mandatory rejection reasons and `rowversion` optimistic concurrency (`409 Conflict` on stale writes). |
-| **Separation of Duties (SoD)** | Configurable `(Application, Level)` conflict pairs. Blocking rules reject submissions immediately (`Outcome=Blocked`); non-blocking rules route to `FlaggedForReview` for `SecurityAdmin` resolution. |
-| **Time-Bound Entitlements** | `AccessExpiryService` runs idempotently with bounded per-item retries (3 attempts) and dead-letter isolation to expire elapsed grants, emit audit events, and notify users. |
-| **Joiner / Mover / Leaver (JML)** | Joiners provision employee accounts and manager links; Movers reassign managers and auto-launch targeted access reviews; Leavers deactivate users, expire active grants, revoke refresh tokens, and invalidate active JWTs immediately. |
-| **Access Certification Reviews** | `SecurityAdmin` launches time-bound campaigns; managers confirm or revoke team entitlements; revocations immediately expire underlying active access. |
-| **Tamper-Evident Audit Log** | Append-only at API (`GET` only), repository, and `DbContext` levels, sealed with monotonic `SequenceNumber` and SHA-256 hash chaining (`PreviousHash` → `RecordHash`). `GET /api/audit-logs/verify` detects modified, deleted, or reordered records. |
-| **Session & API Security** | 15-minute JWTs carrying a token version (`tv`) and a session id (`sid`), revocation read from shared state on every request with SQL Server as the backstop, SHA-256 hashed refresh rotation with reuse detection that ends every session of the account, shared rate limits that fail closed for credentials and open for load shedding, security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`), and RFC 7807 `ProblemDetails`. |
-| **Observability & Operations** | `X-Correlation-Id` propagation into Serilog logs and `ProblemDetails`, `/health/live` & `/health/ready` checks (database, shared state, expiry worker, outbox, SMTP), and Prometheus `/metrics` exposition. |
-
----
-
-## System Architecture
-
-AccessDesk follows **Clean Architecture** with strict inward dependency direction and explicit transactional boundaries (`IUnitOfWork`) plus MediatR domain event dispatch.
-
-```mermaid
-flowchart TB
-    User["Browser / Client"] --> SPA["React 19 + TypeScript SPA<br/>(Vite, TanStack Query, Tailwind)"]
-    SPA -->|"HTTPS / JWT Bearer + X-Correlation-Id"| API["AccessDesk.Api<br/>Controllers, Rate Limiter, Middleware, /health, /metrics"]
-    API --> APP["AccessDesk.Application<br/>MediatR CQRS, FluentValidation, Domain Event Handlers"]
-    API --> INFRA["AccessDesk.Infrastructure<br/>EF Core, Identity/JWT, TokenRevocationStore, ExpiryWorker"]
-    INFRA --> APP
-    APP --> DOM["AccessDesk.Domain<br/>Rich Entities, State Machine, Domain Events, Repository & UoW Contracts"]
-    INFRA -->|"EF Core / RowVersion"| SQL[("SQL Server")]
-    INFRA -->|"MailKit SMTP"| SMTP["SMTP Relay / MailHog"]
-    INFRA -->|"IDistributedStateStore"| REDIS[("Redis<br/>revocation, rate limits, chain lease")]
-    PROM["Prometheus (Optional Profile)"] -->|"/metrics"| API
-```
-
-### Multi-Stage Request & Approval Sequence
-
-```mermaid
-sequenceDiagram
-    actor Emp as Employee
-    participant API as AccessDesk.Api
-    participant Handler as MediatR + UnitOfWork
-    participant DB as SQL Server (state, audit chain, outbox)
-    participant Redis as Shared state (chain lease)
-    actor Mgr as Manager
-    actor Owner as App Owner
-
-    Emp->>API: POST /api/requests
-    API->>Handler: SubmitAccessRequestCommand
-    Handler->>DB: Check SoD rules & persist AccessRequest
-    Handler->>Redis: Acquire audit chain lease
-    Handler->>DB: Append hash-chained AuditLog (Sequence #N) + outbox row
-    Handler->>Redis: Release lease after commit
-    Handler-->>API: 201 Created (PendingManager or FlaggedForReview)
-    Mgr->>API: POST /api/requests/{id}/approve
-    API->>Handler: ApproveRequestCommand (Manager check + RowVersion)
-    Handler->>DB: Transition to PendingOwner + Audit + Notification + outbox row
-    Owner->>API: POST /api/requests/{id}/approve
-    API->>Handler: ApproveRequestCommand (Owner check + RowVersion)
-    Handler->>DB: Transition to Approved + AccessGrantedAt + Audit + Notification
-```
-
-### Access Request State Machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> PendingManager: Employee submits (no SoD conflict)
-    [*] --> FlaggedForReview: Non-blocking SoD conflict
-    FlaggedForReview --> PendingManager: SecurityAdmin clears
-    FlaggedForReview --> Rejected: SecurityAdmin rejects
-    PendingManager --> PendingOwner: Manager approves
-    PendingManager --> Rejected: Manager rejects (reason required)
-    PendingOwner --> Approved: AppOwner approves
-    PendingOwner --> Rejected: AppOwner rejects (reason required)
-    PendingManager --> Cancelled: Requester cancels
-    PendingOwner --> Cancelled: Requester cancels
-    FlaggedForReview --> Cancelled: Requester cancels
-    Approved --> Expired: AccessExpiryService / Review revoke / Leaver
-```
-
-### Data Model
-
-```mermaid
-erDiagram
-    ApplicationUser ||--o{ AccessRequest : submits
-    ApplicationUser ||--o{ Application : owns
-    ApplicationUser o|--o{ ApplicationUser : manages
-    Application ||--o{ AccessRequest : governs
-    AccessRequest ||--o{ AuditLog : records
-    AccessRequest ||--o{ AccessReviewItem : reviewed_by
-    AccessReview ||--o{ AccessReviewItem : contains
-    ApplicationUser ||--o{ RefreshToken : holds
-    ApplicationUser ||--o{ Notification : receives
-    Application ||--o{ SodConflict : conflicts_first
-    Application ||--o{ SodConflict : conflicts_second
-```
-
----
-
-## Technology Stack
-
-- **Backend:** .NET 10 (`net10.0`), ASP.NET Core Web API, C# (nullable enabled), EF Core `10.0.13`, SQL Server, ASP.NET Core Identity
-- **Application & Observability:** MediatR `12.4.1`, FluentValidation `11.11.0`, Serilog `9.0.0`, MailKit `5.0.0`, `System.Diagnostics.Metrics` (`/metrics`), ASP.NET Core HealthChecks (`/health/live`, `/health/ready`)
-- **Frontend:** React `19`, TypeScript `~7.0`, Vite `8`, React Router `7`, TanStack Query `5`, Tailwind CSS `4`, Recharts `3`, Lucide icons
-- **Testing & CI:** xUnit, Moq, FluentAssertions, `WebApplicationFactory`, SQL Server 2022 service container in GitHub Actions, Playwright Chromium E2E
-
----
-
-## Quick Local Setup
-
-### Prerequisites
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- [Node.js 22+ LTS](https://nodejs.org/)
-- SQL Server LocalDB / SQL Server Express (or Docker)
-
-### Option A: Local Development (2 Commands)
-1. Configure local database and signing key (once):
-   ```powershell
-   Copy-Item src/AccessDesk.Api/appsettings.Development.example.json src/AccessDesk.Api/appsettings.Development.json
-   dotnet user-secrets init --project src/AccessDesk.Api
-   dotnet user-secrets set "Jwt:Secret" "Replace-With-A-Local-Secret-At-Least-32-Chars" --project src/AccessDesk.Api
-   ```
-   Update `ConnectionStrings:DefaultConnection` in `src/AccessDesk.Api/appsettings.Development.json` if using `localhost\SQLEXPRESS` instead of `(localdb)\mssqllocaldb`.
-2. Start backend & frontend:
-   ```powershell
-   dotnet run --project src/AccessDesk.Api --launch-profile http
-   ```
-   ```powershell
-   cd frontend; npm ci; npm run dev
-   ```
-   - **Frontend:** `http://localhost:5173`
-   - **API / Swagger / Health / Metrics:** `http://localhost:5201/swagger`, `/health/ready`, `/metrics`
-
-### Option B: Docker Compose (Multi-Service Stack)
-```powershell
-$env:MSSQL_SA_PASSWORD = "LocalDev_SqlPassword123!"
-$env:JWT_SECRET = "Replace-With-A-Local-Secret-At-Least-32-Chars"
+```bash
+git clone https://github.com/AlyEl-Halawany/AccessDesk.git
+cd AccessDesk
+export MSSQL_SA_PASSWORD='LocalDev_SqlPassword123!'
+export JWT_SECRET='Local-Dev-Signing-Key-At-Least-32-Bytes'
 docker compose up --build
 ```
-Add `--profile observability` to also start Prometheus on port `9090` scraping `/metrics`.
-- **Frontend:** `http://localhost:3000` · **API:** `http://localhost:5000` · **MailHog UI:** `http://localhost:8025`
 
-### Development Demo Accounts (Development Environment Only)
-Seeded strictly when `ASPNETCORE_ENVIRONMENT=Development`:
+| URL | What |
+| --- | --- |
+| http://localhost:3000 | the SPA. Sign in as `charlie@accessdesk.dev` / `Employee@123!` |
+| http://localhost:5000/health/ready | readiness, as JSON |
+| http://localhost:5000/swagger | the API surface (Development environment only) |
+| http://localhost:8025 | MailHog, where the notification emails land |
 
-| Role | Email | Password |
-|---|---|---|
-| `SecurityAdmin` | `admin@accessdesk.dev` | `Admin@123!` |
-| `Manager` | `alice@accessdesk.dev` | `Manager@123!` |
-| `AppOwner` | `bob@accessdesk.dev` | `Owner@123!` |
-| `Employee` | `charlie@accessdesk.dev` | `Employee@123!` |
-| `Employee` | `diana@accessdesk.dev` | `Employee@123!` |
-| `Employee` | `evan@accessdesk.dev` | `Employee@123!` |
+Add `--profile observability` to start Prometheus on port 9090 scraping `/metrics`.
 
-> Note: Production deployments must never enable development seeding and must inject `Jwt:Secret` and connection strings via managed secret stores (Azure Key Vault, AWS Secrets Manager, or HashiCorp Vault).
+The first `up` takes a few minutes: it restores NuGet packages, publishes the API, builds the SPA,
+and SQL Server needs about 30 seconds before it accepts connections.
 
----
+One thing that will look wrong: the `api` container reports `unhealthy` forever. Its healthcheck
+runs `curl`, and the `aspnet:10.0` runtime image does not ship `curl`. The API is fine; the check
+is broken. Nothing gates on it. Fixing it means installing `curl` in the image or switching the
+probe to a .NET one-liner, and it has not been done.
 
-## Verification & Testing
+## Run it, path B: API and SPA on the host
 
-```powershell
-# Backend unit + integration tests (InMemory by default)
-dotnet test AccessDesk.slnx
+Use this one if you want a debugger attached.
 
-# Include real SQL Server concurrency test
-$env:ACCESSDESK_SQLSERVER_CONNECTION = "Server=localhost\SQLEXPRESS;Database=AccessDeskDb;Trusted_Connection=True;TrustServerCertificate=True"
-dotnet test AccessDesk.slnx
+```bash
+# 1. SQL Server in Docker, published on 1433
+docker run -d --name accessdesk-sql -p 1433:1433 \
+  -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='LocalDev_SqlPassword123!' \
+  mcr.microsoft.com/mssql/server:2022-latest
 
-# Frontend typecheck, production build, and Playwright E2E
-cd frontend
-npm run typecheck
-npm run build
-npm run test:e2e
+# 2. configuration
+cd AccessDesk
+cp src/AccessDesk.Api/appsettings.Development.example.json src/AccessDesk.Api/appsettings.Development.json
+dotnet user-secrets set "Jwt:Secret" "Local-Dev-Signing-Key-At-Least-32-Bytes" --project src/AccessDesk.Api
 ```
 
----
+Edit `ConnectionStrings:DefaultConnection` in `src/AccessDesk.Api/appsettings.Development.json` to
+point at the container. The example file ships a LocalDB connection string, which only works on
+Windows:
 
-## Engineering Documentation
+```
+Server=localhost,1433;Database=AccessDeskDb;User Id=sa;Password=LocalDev_SqlPassword123!;TrustServerCertificate=True;MultipleActiveResultSets=true
+```
 
-- **Failure Modes:** [`docs/FAILURE_MODES.md`](docs/FAILURE_MODES.md): Redis unreachable by operation, lost Redis data, outbox lag and dead letters, simultaneous approvals, refresh-token replay, a writer dying under the audit lease, and the database going away. Behaviour, detection and recovery for each.
-- **Architecture Decision Records:** [`docs/adr/`](docs/adr/) (`0001` Clean Architecture/CQRS, `0002` JWT & refresh rotation, `0003` Hash-chained audit log, `0004` RowVersion & unit of work, `0005` Transactional outbox, `0006` OIDC seam, `0007` Redis for shared state, `0008` Audit lease held to commit, `0009` Revocation read per validation, `0010` Replay revokes the account, `0011` Resource-aware authorization)
-- **Threat Model:** [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): assets, trust boundaries, and the threats this design's own surfaces make possible.
-- **Operations Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md): first sixty seconds of an incident, recovery procedures, dead-letter replay, security events.
-- **Testing:** [`docs/TESTING.md`](docs/TESTING.md): what each tier proves, the two-instance harness and its limits, the gated SQL Server and Redis tests, the mutation check for the audit lease.
-- **Migration:** [`docs/MIGRATION.md`](docs/MIGRATION.md): single node to multi-instance, step by step, with a rollback.
-- **Engineering Reference:** [`docs/ENGINEERING_REFERENCE.md`](docs/ENGINEERING_REFERENCE.md), [`docs/MULTI_INSTANCE.md`](docs/MULTI_INSTANCE.md), [`docs/OUTBOX.md`](docs/OUTBOX.md), [`docs/IDENTITY_AND_SESSIONS.md`](docs/IDENTITY_AND_SESSIONS.md), [`docs/MFA.md`](docs/MFA.md)
-- **Known Issues & History:** [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md), [`DEVLOG.md`](DEVLOG.md)
+Then start both halves. There is no `launchSettings.json` in the repository, so the port has to be
+given explicitly. The Vite dev server proxies `/api` to 5201 and to nothing else.
 
----
+```bash
+ASPNETCORE_ENVIRONMENT=Development \
+ASPNETCORE_URLS=http://localhost:5201 \
+dotnet run --project src/AccessDesk.Api
 
-## Production Readiness Checklist
+# second terminal
+cd frontend
+npm ci
+npm run dev          # http://localhost:5173
+```
 
-- [x] Strict Clean Architecture boundaries with domain events and `IUnitOfWork` transactions
-- [x] Short-lived JWTs + SHA-256 hashed refresh rotation with reuse detection + `TokenVersion` immediate revocation
-- [x] Resource-aware authorization checks & domain self-approval guards
-- [x] Shared-state rate limiting across instances, with credential policies failing closed and load-shedding policies failing open
-- [x] Security headers and RFC 7807 `ProblemDetails`
-- [x] Sessions with an absolute expiry, refresh-token families, cross-instance revocation, and a second factor (TOTP)
-- [x] Transactional outbox with retry, backoff, dead-lettering and delivery receipts
-- [x] Multi-instance audit sequencing under a lease held to commit
-- [x] SHA-256 hash-chained `AuditLog` with integrity verification endpoint (`/api/audit-logs/verify`)
-- [x] SQL Server `rowversion` optimistic concurrency (`409 Conflict`)
-- [x] Correlation IDs, readiness/liveness health probes, and Prometheus `/metrics`
-- [x] CI running vulnerability scan, unit tests, SQL Server 2022 concurrency tests, frontend typecheck/build, and Playwright E2E
+On startup, outside the `Testing` environment, the API runs `Database.MigrateAsync()`, then seeds
+demo data when the environment is `Development`. No separate migration step is needed for a fresh
+database. Restarting the API re-runs the seeder, which is idempotent.
 
-## What I would still refuse to ship
+## The seeded accounts
 
-Not a roadmap. These are the things I would not put in front of real users, in the order I would
-fix them.
+Seeding happens only when `ASPNETCORE_ENVIRONMENT=Development`. The passwords are in
+`DatabaseSeeder.cs` and are hashed with the standard Identity hasher on first run.
 
-1. **Docker Compose starts, but its healthcheck lies.** The file parses and `docker compose up`
-   works. The `api` healthcheck still calls `curl`, which the `aspnet:10.0` runtime image does not
-   ship, so the container reports unhealthy forever. Nothing gates on it, so the deployment story
-   stands, but the signal is false.
-2. **The SPA serves security headers, and the tokens still live in `localStorage`.**
-   `frontend/nginx.conf` now sets a CSP, `X-Frame-Options`, `X-Content-Type-Options`,
-   `Referrer-Policy`, `Permissions-Policy` and HSTS. Residual: `style-src` needs `unsafe-inline`
-   for the app's own style attributes, and one injected script can still read the refresh token
-   out of `localStorage`.
-3. **Redis is an authorization input with no authentication.** In Compose it is published on
-   6379 with no `requirepass`. Write access to it re-enables revoked tokens and blocks every
-   governance write by holding the chain lock.
-4. **Rate limiting trusts a proxy list you have to configure.** `ForwardedHeaders` is wired
-   first in the pipeline and nginx forwards `X-Forwarded-For` and `X-Forwarded-Proto`. Trust is
-   explicit: with neither `KnownProxies` nor `KnownNetworks` set, the fallback trusts loopback and
-   the private ranges, which is right for Compose and wrong for a TLS terminator you do not own.
-5. **One hung writer blocks all governance writes.** The audit lease is held to commit with no
-   fencing token and no forced break. A live-but-stuck transaction renews it indefinitely.
-6. **Replay containment and the leaver path no longer depend on a store write that can fail.**
-   Both save first and publish inside a catch, so the revocation commits even when the store
-   refuses the markers. Residual: a total store outage still refuses the commit, because the audit
-   row cannot be sealed without the chain lock, which fails closed by design.
-7. **There is no external audit sink.** Hash chaining detects tampering; a DBA with write access
-   can still rewrite the chain from `GENESIS`, and nothing off-box contradicts it.
-8. **Recovering a dead letter is an unaudited manual `UPDATE`.** There is no replay endpoint, so
-   the one recovery path a governance product needs most leaves no trace.
-9. **Authorization rules are code, not configuration.** Every route gate and resource check comes
-   from one policy catalogue (ADR 0011), so a new endpoint cannot be added without naming its
-   policy. Changing a rule still means a deploy, and the rules are proved against EF InMemory and
-   resource snapshots rather than SQL Server.
-10. **The Redis implementation has never run in CI.** `RedisMultiInstanceTests` skips everywhere
-    because no job provides a server, so the deployment configuration of the store is proven by a
-    double that shares its interface and nothing else.arse.** The `api` service has a duplicated `redis` block
-   spliced into its `depends_on`, so `docker compose up` fails before it starts anything. The
-   deployment story in the README cannot be followed as written.
-2. **The SPA is served without security headers, and the tokens live in `localStorage`.**
-   `frontend/nginx.conf` sets no CSP and no `X-Frame-Options`. One injected script reads the
-   refresh token and owns the account. The API sets headers; the document that holds the tokens
-   does not.
-3. **Redis is an authorization input with no authentication.** In Compose it is published on
-   6379 with no `requirepass`. Write access to it re-enables revoked tokens and blocks every
-   governance write by holding the chain lock.
-4. **Rate limiting collapses behind a proxy.** The partition key is `RemoteIpAddress` and there
-   is no `ForwardedHeaders` middleware, so behind the SPA proxy every user shares one budget and
-   one client can lock out sign-in for the deployment.
-5. **One hung writer blocks all governance writes.** The audit lease is held to commit with no
-   fencing token and no forced break. A live-but-stuck transaction renews it indefinitely.
-6. **Replay containment and the leaver path both depend on a store write that can fail.** A
-   replay with Redis down returns 500 and does not revoke the account; a leaver that fails its
-   post-commit publish leaves access tokens valid for up to 15 minutes.
-7. **There is no external audit sink.** Hash chaining detects tampering; a DBA with write access
-   can still rewrite the chain from `GENESIS`, and nothing off-box contradicts it.
-8. **Recovering a dead letter is an unaudited manual `UPDATE`.** There is no replay endpoint, so
-   the one recovery path a governance product needs most leaves no trace.
-9. **Authorization is per-endpoint.** Role attributes plus handler checks, no policy layer, so a
-   new endpoint is protected only if its author remembers. See ADR 0011.
-10. **The Redis implementation has never run in CI.** `RedisMultiInstanceTests` skips everywhere
-    because no job provides a server, so the deployment configuration of the store is proven by a
-    double that shares its interface and nothing else.
+| Role | Email | Password | Also an Employee |
+| --- | --- | --- | --- |
+| SecurityAdmin | `admin@accessdesk.dev` | `Admin@123!` | yes |
+| Manager | `alice@accessdesk.dev` | `Manager@123!` | yes |
+| AppOwner | `bob@accessdesk.dev` | `Owner@123!` | yes |
+| Employee | `charlie@accessdesk.dev` | `Employee@123!` | yes |
+| Employee | `diana@accessdesk.dev` | `Employee@123!` | yes |
+| Employee | `evan@accessdesk.dev` | `Employee@123!` | yes |
+
+Charlie, Diana and Evan report to Alice. Alice and Bob report to the admin account. Bob owns all six
+seeded applications.
+
+Seeded besides the users:
+
+- Six applications: GitHub Enterprise, Jira, AWS Console, Salesforce CRM, Payroll System, Financial
+  Audit Tool.
+- One separation-of-duties rule, advisory rather than blocking: Payroll Admin and Financial Audit
+  Admin must not be held by the same person.
+- Two requests. Charlie has a `PendingManager` request for GitHub Enterprise Write, waiting on
+  Alice. Charlie also holds an approved Jira Read grant that expires 365 days after it was created.
+
+## What working looks like
+
+```bash
+curl -s localhost:5201/health/ready | jq '.status, (.checks[] | {name, status})'
+```
+
+Expect `Healthy` overall once SQL Server is up, with `database`, `outbox`, `audit_chain` and
+`expiry_worker` healthy, `distributed_state` degraded (no Redis), and `smtp` degraded (no MailHog).
+Both degradations are expected on a single instance and neither stops governance work.
+
+Then, in the SPA:
+
+1. Sign in as `alice@accessdesk.dev`. The approval inbox holds Charlie's GitHub request.
+2. Approve it. The request moves to `PendingOwner` and Charlie gets a notification.
+3. Sign in as `bob@accessdesk.dev`, approve the same request. It becomes `Approved`, and
+   `AccessGrantedAt` is set.
+4. Sign in as `admin@accessdesk.dev` and open the audit log. It shows three rows for this request:
+   submitted, approved by manager, approved by owner. Press verify: `isValid: true`.
+5. Sign in as `charlie@accessdesk.dev`. My access now lists Jira Read and GitHub Enterprise Write,
+   each with an expiry date.
+
+If step 2 refuses with "You do not have access to this request", you are signed in as somebody who
+is not Charlie's manager. The policy layer answers that question about the row, not about your role.
+
+## Production readiness
+
+The governance path is built and covered by tests: the two-stage approval with a policy layer that
+answers every authorization question about a specific row, a transactional outbox so a notification
+cannot be lost between commit and delivery, an audit chain sealed under a lease held to commit, and
+revocation that every instance sees on the next request. What is not built is the part that makes
+those claims survive an operator: there is no external audit sink, so a DBA with write access can
+rewrite the chain from `GENESIS` and nothing off-box contradicts it; Redis carries revocation,
+rate-limit counters and the chain lock with no authentication in the Compose file; the SPA keeps
+both tokens in `localStorage`; and the only way to recover a dead-lettered outbox message without
+the API is an `UPDATE` that leaves no audit row. Under load the first thing to go is the audit
+chain lease, because every governance write in the deployment queues behind one lock that is held
+for the length of a transaction; the second is the outbox, which claims two round trips per message
+and drains 20 messages every 5 seconds per instance; the third is the security queue, which loads
+every approved and flagged request into memory on each call.
+
+| Load | What breaks first | Why |
+| --- | --- | --- |
+| 10x writes | the audit chain lease | one lock, held to commit, 10 s acquire timeout, then 503 |
+| 100x writes | outbox delivery | batch 20 every 5 s, two round trips per claim |
+| 100x grants | the security queue | five queries and an in-memory score over every approved and flagged request |
+| any load, one hung write | every governance write | the lease is renewed while the holder is stuck, so it never expires |
+
+`docs/KNOWN_LIMITATIONS.md` has the full list in severity order, each with what it would take to fix.
+
+## Where the rest of it is written down
+
+| Document | What it answers |
+| --- | --- |
+| [docs/DECISION_SUMMARY.md](docs/DECISION_SUMMARY.md) | the big decisions, the trade-offs accepted, the debt that is left. Ten minutes |
+| [docs/FAILURE_MODES.md](docs/FAILURE_MODES.md) | what breaks, what the system does, what you see, what to do |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | the same thing arranged by symptom, for someone on call |
+| [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) | what is mocked, what is unproven, what a security review finds first |
+| [docs/adr/](docs/adr/) | one file per decision, with the options that were rejected and what each cost |
+| [docs/diagrams/](docs/diagrams/) | the six diagrams, as SVG and PNG, with the Graphviz sources next to them |
+| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | assets, trust boundaries, and the threats this design makes possible |
+| [docs/TESTING.md](docs/TESTING.md) | what each test tier proves, and which claims need a real SQL Server or Redis |
+| [docs/MULTI_INSTANCE.md](docs/MULTI_INSTANCE.md) | the shared-state model, operation by operation |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | one instance to two, step by step, with a rollback |
+| [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) | the policy layer and the rules it holds |
+| [docs/IDENTITY_AND_SESSIONS.md](docs/IDENTITY_AND_SESSIONS.md), [docs/MFA.md](docs/MFA.md) | tokens, sessions, revocation, the second factor |
+| [docs/OUTBOX.md](docs/OUTBOX.md) | the outbox in detail, including what is proven where |
+
+## Tests
+
+```bash
+dotnet test AccessDesk.slnx                       # unit + integration, no servers needed
+cd frontend && npm run typecheck && npm run build
+```
+
+Three test groups need a real server and skip without one:
+
+```bash
+export ACCESSDESK_SQLSERVER_CONNECTION='Server=localhost,1433;Database=AccessDeskDb;User Id=sa;Password=...;TrustServerCertificate=True'
+export ACCESSDESK_REDIS_CONNECTION='localhost:6379'
+dotnet test AccessDesk.slnx
+```
+
+CI runs both, plus the Playwright end-to-end workflow, in `.github/workflows/ci.yml`.
