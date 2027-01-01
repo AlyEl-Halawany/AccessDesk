@@ -333,6 +333,7 @@ marker, or the row on a miss.*
 | [docs/diagrams/](docs/diagrams/) | the nine diagrams, as SVG and PNG, with the Graphviz sources next to them |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | assets, trust boundaries, and the threats this design makes possible |
 | [docs/TESTING.md](docs/TESTING.md) | what each test tier proves, and which claims need a real SQL Server or Redis |
+| [docs/qa/](docs/qa/) | the QA pass: test plan, the cases that were run, and the defect log |
 | [docs/MULTI_INSTANCE.md](docs/MULTI_INSTANCE.md) | the shared-state model, operation by operation |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | one instance to two, step by step, with a rollback |
 | [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md) | the policy layer and the rules it holds |
@@ -366,3 +367,20 @@ install.
 
 The filter fails open. A new branch, a force push or a shallow clone leaves no usable base
 commit, and an empty change set is ambiguous, so both of those run every job rather than guess.
+
+### Quality assurance
+
+The QA pass recorded what happened when the product was run rather than read: the suites, the
+edges of the API, the SPA's workflow, and the gates that decide whether `main` is green. It found
+three defects, each fixed and retested.
+
+| Document | What it answers |
+| --- | --- |
+| [docs/qa/TEST_PLAN.md](docs/qa/TEST_PLAN.md) | scope, approach, environments, entry and exit criteria, risks, and what this pass did not cover |
+| [docs/qa/TEST_CASES.md](docs/qa/TEST_CASES.md) | every case, with its preconditions, steps, expected result and what actually happened |
+| [docs/qa/DEFECT_LOG.md](docs/qa/DEFECT_LOG.md) | the three defects with reproduction steps and retest evidence, and the areas that were probed and held |
+
+Two of the three were not product bugs, which is the useful part of the log. The vulnerability
+gate went red because three advisories were published after the packages were pinned, and
+fourteen integration tests went red because a fixture froze time while the outbox stamped its
+rows from the wall clock. A red build does not always mean someone broke something.
