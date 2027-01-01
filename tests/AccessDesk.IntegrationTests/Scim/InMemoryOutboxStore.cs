@@ -138,7 +138,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore
 /// <c>OutboxProcessor</c> over EF InMemory. See <see cref="InMemoryOutboxStore"/> for what that
 /// substitution does and does not prove.
 /// </summary>
-public sealed class ScimTestFactory : AccessDeskWebApplicationFactory
+public sealed class ScimTestFactory(TimeProvider clock) : AccessDeskWebApplicationFactory
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -146,6 +146,12 @@ public sealed class ScimTestFactory : AccessDeskWebApplicationFactory
 
         builder.ConfigureServices(services =>
         {
+            // The outbox stamps NextAttemptAt from this clock, so it has to be the one the test
+            // drains the outbox with. Without it the row is stamped with the wall clock and the
+            // frozen processor never sees it as due.
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton(clock);
+
             services.RemoveAll<IOutboxStore>();
             services.AddScoped<IOutboxStore, InMemoryOutboxStore>();
         });

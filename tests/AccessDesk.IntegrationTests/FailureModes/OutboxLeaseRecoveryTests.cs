@@ -41,7 +41,7 @@ public class OutboxLeaseRecoveryTests : IAsyncLifetime
     [Fact]
     public async Task A_message_claimed_by_a_processor_that_died_is_reclaimed_after_the_lease_lapses()
     {
-        var outbox = new EfOutbox(_db, new OutboxSerializer());
+        var outbox = new EfOutbox(_db, new OutboxSerializer(), clock: new TestClock(() => Start));
         outbox.Enqueue(new EmailDispatchRequested("recipient@accessdesk.dev", "Recipient", "Access review", "<p>Hi</p>"));
         await _db.SaveChangesAsync();
 
@@ -77,7 +77,7 @@ public class OutboxLeaseRecoveryTests : IAsyncLifetime
         // The slow processor is not dead, only slow: it finishes after the lease lapsed and
         // someone else took the message. Both now believe they own it, and the second claim
         // must win so the handler does not run twice for the same row.
-        var outbox = new EfOutbox(_db, new OutboxSerializer());
+        var outbox = new EfOutbox(_db, new OutboxSerializer(), clock: new TestClock(() => Start));
         outbox.Enqueue(new EmailDispatchRequested("recipient@accessdesk.dev", "Recipient", "Access review", "<p>Hi</p>"));
         await _db.SaveChangesAsync();
 

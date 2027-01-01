@@ -17,12 +17,24 @@ public sealed class EfOutbox : IOutbox
     private readonly DbContext _db;
     private readonly IOutboxSerializer _serializer;
     private readonly ICorrelationContext? _correlation;
+    private readonly TimeProvider _clock;
 
-    public EfOutbox(DbContext db, IOutboxSerializer serializer, ICorrelationContext? correlation = null)
+    /// <summary>
+    /// <paramref name="clock"/> stamps the row's <c>CreatedAt</c> and <c>NextAttemptAt</c>. It is
+    /// a parameter rather than a call to <see cref="DateTime.UtcNow"/> so a test that runs on a
+    /// frozen clock enqueues rows that are due in that clock's world; the default is the real
+    /// clock, which is what the application uses.
+    /// </summary>
+    public EfOutbox(
+        DbContext db,
+        IOutboxSerializer serializer,
+        ICorrelationContext? correlation = null,
+        TimeProvider? clock = null)
     {
         _db = db;
         _serializer = serializer;
         _correlation = correlation;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public void Enqueue(object message)
@@ -36,7 +48,7 @@ public sealed class EfOutbox : IOutbox
             envelope.EventType,
             envelope.Payload,
             envelope.OccurredAt,
-            DateTime.UtcNow,
+            _clock.GetUtcNow().UtcDateTime,
             _correlation?.CorrelationIdOrNull,
             Activity.Current?.Id));
     }

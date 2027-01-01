@@ -196,7 +196,7 @@ public class OutboxReplayTests : IAsyncLifetime
 
     private async Task<long> SeedAsync()
     {
-        var outbox = new EfOutbox(_db, new OutboxSerializer());
+        var outbox = new EfOutbox(_db, new OutboxSerializer(), clock: new TestClock(() => _now));
         outbox.Enqueue(new AccessDesk.Application.Common.Outbox.Messages.EmailDispatchRequested(
             "recipient@accessdesk.dev", "Recipient", "Access review", "<p>Hello</p>"));
         await _db.SaveChangesAsync();

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -47,10 +48,14 @@ public static class InfrastructureServiceExtensions
         // than the concrete context, so the same code can run against a real relational engine
         // in tests. That means wiring them by hand: DbContext itself is not in the container.
         services.AddScoped<DbContext>(sp => sp.GetRequiredService<AccessDeskDbContext>());
+        // One clock for the application. The outbox stamps its rows from it, and a test that
+        // moves time replaces this registration instead of patching every call site.
+        services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IOutbox>(sp => new EfOutbox(
             sp.GetRequiredService<AccessDeskDbContext>(),
             sp.GetRequiredService<IOutboxSerializer>(),
-            sp.GetRequiredService<ICorrelationContext>()));
+            sp.GetRequiredService<ICorrelationContext>(),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddScoped<IDeliveryReceiptStore>(sp => new EfDeliveryReceiptStore(
             sp.GetRequiredService<AccessDeskDbContext>()));
         services.AddScoped<IUnitOfWork>(sp => new EfUnitOfWork(

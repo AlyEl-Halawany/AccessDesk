@@ -37,7 +37,7 @@ public class ScimProvisioningTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _scim = await FakeScimServer.StartAsync(Group);
-        _factory = new ScimTestFactory();
+        _factory = new ScimTestFactory(new TestClock(() => _now));
     }
 
     public async Task DisposeAsync()
