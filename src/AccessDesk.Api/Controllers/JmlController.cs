@@ -1,3 +1,4 @@
+using System.Net.Mail;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -64,6 +65,13 @@ public class JmlController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(body.Email) || string.IsNullOrWhiteSpace(body.FirstName) || string.IsNullOrWhiteSpace(body.LastName))
             return BadRequest(new { message = "Email, FirstName, and LastName are required." });
+
+        // The address is the identity: it is the user name, the key SCIM matches on and the
+        // address every notification goes to. A typo that parses as a user name but not as an
+        // address creates an account nothing can reach, so it is refused here rather than
+        // discovered when the welcome mail bounces.
+        if (!MailAddress.TryCreate(body.Email.Trim(), out var parsed) || parsed.Address != body.Email.Trim())
+            return BadRequest(new { message = "Email is not a valid address." });
 
         var existing = await _userManager.FindByEmailAsync(body.Email);
         if (existing is not null)
