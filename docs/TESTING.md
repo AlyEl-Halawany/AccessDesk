@@ -5,7 +5,7 @@ suite follows: a test names the engine it ran on, because "passes" means differe
 InMemory, SQLite and SQL Server.
 
 This document was written by reading the tests, not by re-running them, and it does not restate
-numbers it did not observe. 281 test cases are declared across 65 files; CI runs them against SQL
+numbers it did not observe. 334 test cases are declared across 67 files; CI runs them against SQL
 Server 2022 and Redis 7 services.
 
 ## The tiers
