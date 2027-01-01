@@ -79,14 +79,17 @@ for those tiers.
 
 ## Coverage at a glance
 
-| Area | Cases | Automated |
+| Area | Cases | Automated in |
 | --- | --- | --- |
-| Sign-in, tokens, second factor | 9 | `QaApiEdgeCases`, `SecurityBoundaryIntegrationTests`, `MfaIntegrationTests` |
+| Sign-in, tokens, second factor | 11 | `QaApiEdgeCases`, `SecurityBoundaryIntegrationTests`, `MfaIntegrationTests` |
 | Authorization and identity boundaries | 12 | `QaApiEdgeCases`, `ResourceAuthorizationIntegrationTests`, `SecurityBoundaryIntegrationTests` |
-| Access requests: creation, approval, cancellation | 18 | `QaApiEdgeCases`, `GovernanceWorkflowIntegrationTests` |
+| Access requests: creation, approval, cancellation | 19 | `QaApiEdgeCases`, `GovernanceWorkflowIntegrationTests` |
 | Applications, campaigns, provisioning, JML | 14 | `QaApiEdgeCases`, `ScimProvisioningTests`, `RoleChangeDecisionTests` |
-| Outbox, leases, replay, audit chain | 16 | `OutboxReplayTests`, `OutboxLeaseRecoveryTests`, `AuditIntegrityIntegrationTests` |
-| HTTP protocol, headers, CORS, health | 6 | `QaApiEdgeCases` |
-| SPA: workflow, guard, headers | 5 | `frontend/e2e` |
+| Outbox, leases, replay, audit chain | 6 | `QaApiEdgeCases`, `OutboxReplayTests`, `OutboxLeaseRecoveryTests`, `AuditIntegrityIntegrationTests` |
+| HTTP protocol, headers, CORS, health, SPA | 9 | `QaApiEdgeCases`, `frontend/e2e` |
+| The suites as a whole | 5 | `dotnet test`, `npm run build`, `dotnet list package --vulnerable` |
+
+The 58 automated edge cases are one class, `QaApiEdgeCases` in the integration project, so a
+failure names the case rather than a script someone has to find.
 
 `TEST_CASES.md` is the itemised list; `DEFECT_LOG.md` is what running them found.
